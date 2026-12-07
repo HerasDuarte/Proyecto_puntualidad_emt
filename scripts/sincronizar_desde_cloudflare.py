@@ -279,8 +279,10 @@ def auditar_y_actualizar_gtfs_diario() -> bool:
 
     subprocess.run([sys.executable, "scripts/pipeline_limpieza.py"], check=True)
     _mover_cuarentenas_a_subcarpeta()
-    exportar_paradas_worker_ts()
+    if (DIR_PROCESSED / "stops_limpio.csv").exists():
+        exportar_paradas_worker_ts()
     subprocess.run([sys.executable, "scripts/construir_maestro_gtfs.py"], check=True)
+
 
     reconciliar_cuarentenas_gtfs(claves_cuarentena_previas, ruta_maestro_vigente)
 
