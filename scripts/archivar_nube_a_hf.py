@@ -35,17 +35,20 @@ from src.config import (
     CONFIG_TABLAS_REALTIME as CONFIG_TABLAS,
 )
 from src.config import (
-    DIR_REALTIME as DIR_REALTIME_LOCAL,
-)
-from src.config import (
+    DIR_PROCESSED,
     RUTA_HISTORIAL_GTFS_HF,
     RUTA_TENSION_DIARIA_HF,
 )
+from src.config import (
+    DIR_REALTIME as DIR_REALTIME_LOCAL,
+)
+from src.limpieza import limpiar_stops
 from src.utils import (
     HEADERS_HTTP_PROYECTO,
     ZONA_MADRID,
     auditar_cuarentenas_gtfs_zip,
     comparar_zips_gtfs,
+    exportar_paradas_worker_ts,
     extraer_contexto_madrid,
 )
 from src.utils import (
@@ -84,7 +87,6 @@ def _descargar_fichero_remoto_si_existe(api: HfApi, dataset_id: str, ruta_remota
         return True
     except EntryNotFoundError:
         return False
-
 
 def respaldar_snapshot_gtfs_en_hf(api: HfApi, dataset_id: str) -> bool:
     """
@@ -171,7 +173,7 @@ def respaldar_snapshot_gtfs_en_hf(api: HfApi, dataset_id: str) -> bool:
             ),
         ]
 
-        # Regenerar automáticamente el catálogo ligero del dashboard con el nuevo GTFS
+        # Regenerar automáticamente el catálogo ligero del dashboard y paradas.ts del Worker
         dir_gtfs_tmp = Path(tmp_dir) / "gtfs_nuevo"
         dir_cat_tmp = Path(tmp_dir) / "catalogo_nuevo"
         dir_gtfs_tmp.mkdir(parents=True, exist_ok=True)
@@ -191,9 +193,15 @@ def respaldar_snapshot_gtfs_en_hf(api: HfApi, dataset_id: str) -> bool:
                         path_or_fileobj=ruta_pq.read_bytes(),
                     )
                 )
+            if (dir_gtfs_tmp / "stops.txt").exists():
+                df_stops_raw = pd.read_csv(
+                    dir_gtfs_tmp / "stops.txt", dtype={"stop_id": str}
+                )
+                df_stops_limpio = limpiar_stops(df_stops_raw, output_dir=DIR_PROCESSED)
+                exportar_paradas_worker_ts(df_stops=df_stops_limpio)
         except Exception as exc:
             logging.warning(
-                "[HF-GTFS] No se pudo regenerar catalogo_dashboard automático (%s).",
+                "[HF-GTFS] No se pudo regenerar catalogo_dashboard o paradas.ts automático (%s).",
                 exc,
             )
         api.create_commit(

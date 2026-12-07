@@ -24,7 +24,9 @@ import requests
 from huggingface_hub import HfApi
 
 from src.config import (
+    DIR_PROCESSED,
     HF_DATASET_ID_DEFECTO,
+    RUTA_PARADAS_WORKER_TS,
     TABLAS_GTFS_OPERATIVAS,
     URL_GTFS_OFICIAL_EMT,
 )
@@ -498,3 +500,65 @@ def calcular_regimen_trafico(carga: np.ndarray | float, intensidad: np.ndarray |
         ],
         default="Libre",
     )
+
+def construir_lista_paradas_estratificada(
+    ruta_stops: Path | None = None,
+    df_stops: pd.DataFrame | None = None,
+) -> list[str]:
+    """
+    Construye una secuencia intercalada 50 % interior M-30 / 50 % periferia
+    a partir de stops_limpio.csv o de un DataFrame de paradas ya cargado.
+    """
+    if df_stops is None:
+        ruta_csv = ruta_stops or (DIR_PROCESSED / "stops_limpio.csv")
+        if not ruta_csv.exists():
+            raise FileNotFoundError(
+                f"No existe {ruta_csv}. Ejecuta primero scripts/pipeline_limpieza.py."
+            )
+        df_stops = pd.read_csv(ruta_csv, dtype={"stop_id": str})
+    else:
+        df_stops = df_stops.copy()
+        df_stops["stop_id"] = df_stops["stop_id"].astype(str)
+
+    if "en_alta_densidad_real" not in df_stops.columns:
+        df_stops["en_alta_densidad_real"] = False
+
+    df_stops = df_stops.sort_values("stop_id").reset_index(drop=True)
+    m30 = df_stops.loc[df_stops["en_alta_densidad_real"].fillna(False), "stop_id"].tolist()
+    periferia = df_stops.loc[~df_stops["en_alta_densidad_real"].fillna(False), "stop_id"].tolist()
+
+    secuencia: list[str] = list()
+    max_len = max(len(m30), len(periferia))
+    for i in range(max_len):
+        if i < len(m30):
+            secuencia.append(m30[i])
+        if i < len(periferia):
+            secuencia.append(periferia[i])
+    return secuencia
+
+
+def exportar_paradas_worker_ts(
+    ruta_stops: Path | None = None,
+    df_stops: pd.DataFrame | None = None,
+    ruta_salida_ts: Path | None = None,
+) -> int:
+    """
+    Regenera el archivo TypeScript `cloudflare_worker/src/paradas.ts` aplicando
+    la estratificación M-30 / Periferia y devuelve el total de paradas exportadas.
+    """
+    ruta_destino = ruta_salida_ts or RUTA_PARADAS_WORKER_TS
+    secuencia = construir_lista_paradas_estratificada(ruta_stops=ruta_stops, df_stops=df_stops)
+
+    lineas = [
+        "// Archivo autogenerado automáticamente desde src/utils.py (estratificación M-30 / Periferia)",
+        f"// Total de paradas vigentes en catálogo GTFS: {len(secuencia)}",
+        "export const PARADAS_ESTRATIFICADAS: string[] = [",
+    ]
+    for stop_id in secuencia:
+        lineas.append(f'  "{stop_id}",')
+    lineas.append("];\n")
+
+    ruta_destino.parent.mkdir(parents=True, exist_ok=True)
+    ruta_destino.write_text("\n".join(lineas), encoding="utf-8")
+    logging.info(f"[GTFS] {ruta_destino} actualizado con {len(secuencia)} paradas estratificadas.")
+    return len(secuencia)

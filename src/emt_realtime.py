@@ -16,7 +16,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 
-from src.utils import HEADERS_HTTP_PROYECTO
+from src.utils import HEADERS_HTTP_PROYECTO, construir_lista_paradas_estratificada
 
 load_dotenv()
 
@@ -27,29 +27,6 @@ RUTA_STOPS_PROCESADO = Path("data/processed/stops_limpio.csv")
 RUTA_ESTADO_CUOTA = Path("data/raw/realtime/estado_cuota_emt.json")
 
 LIMITE_PETICIONES_CICLO = 4800
-
-
-def construir_lista_paradas_estratificada(ruta_stops: Path | None = None) -> list[str]:
-    """
-    Construye la secuencia rotativa de stop_id intercalando de forma equilibrada
-    paradas del Interior de la M-30 y de la Periferia Exterior.
-    """
-    ruta_stops = ruta_stops or RUTA_STOPS_PROCESADO
-    if not ruta_stops.exists():
-        raise FileNotFoundError(f"Falta el fichero de paradas procesado: {ruta_stops}")
-    df_stops = pd.read_csv(ruta_stops, dtype={"stop_id": str})
-    m30 = df_stops.loc[df_stops["en_alta_densidad_real"], "stop_id"].tolist()
-    periferia = df_stops.loc[~df_stops["en_alta_densidad_real"], "stop_id"].tolist()
-
-    secuencia = list()
-    max_len = max(len(m30), len(periferia))
-    for i in range(max_len):
-        if i < len(m30):
-            secuencia.append(m30[i])
-        if i < len(periferia):
-            secuencia.append(periferia[i])
-    return secuencia
-
 
 def _cargar_estado_cuota(ruta_estado: Path | None = None) -> dict:
     """Lee el estado persistente de cuota diaria UTC y puntero de rotación desde disco."""
@@ -102,7 +79,10 @@ class ClienteEMTRealtime:
 
         self.limite_ciclo = limite_ciclo
         self.access_token = None
-        self.paradas_rotativas = construir_lista_paradas_estratificada()
+        self.paradas_rotativas = construir_lista_paradas_estratificada(
+            ruta_stops=RUTA_STOPS_PROCESADO
+        )
+
         self.estado = _cargar_estado_cuota()
 
     def _autenticar(self) -> None:

@@ -1,7 +1,9 @@
+import puppeteer from "@cloudflare/puppeteer";
 import { PARADAS_ESTRATIFICADAS } from "./paradas";
 
 export interface Env {
   DB: D1Database;
+  BROWSER: Fetcher;
   EMT_CLIENT_ID: string;
   EMT_PASSKEY: string;
   SYNC_SECRET_TOKEN: string;
@@ -11,11 +13,12 @@ export interface Env {
 const BASE_URL_EMT = "https://" + "openapi." + "emtmadrid.es/v2";
 const URL_TRAFICO_PRIMARIA = "https://" + "informo." + "madrid.es/informo/tmadrid/pm.xml";
 const URL_TRAFICO_RESPALDO = "https://" + "datos." + "madrid.es/egob/catalogo/202087-0-trafico-intensidad.xml";
-const URL_OPEN_METEO =
-  "https://" + "api." + "://open-meteo.com" +
-  "&current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day," +
-  "precipitation,rain,snowfall,visibility,weather_code,wind_speed_10m,wind_gusts_10m" +
-  "&timezone=Europe%2FMadrid";
+const URL_OPEN_METEO = [
+  "https:/",
+  "https://open-meteo.com",
+  "v1/forecast?latitude=40.4168&longitude=-3.7038&current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,precipitation,rain,snowfall,visibility,weather_code,wind_speed_10m,wind_gusts_10m&timezone=Europe%2FMadrid",
+].join("/");
+
 
 const LIMITE_DIARIO_EMT = 4800;
 const LIMITE_WEB_EMT = 150;
@@ -34,23 +37,38 @@ async function comprimirGzipBase64(texto: string): Promise<string> {
   return btoa(binario);
 }
 
-async function capturarMeteorologia(env: Env, ahoraIso: string): Promise<string> {
-  const cabeceras = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ProyectoPuntualidadEMT/1.0",
-    "Accept": "application/json",
-  };
+function obtenerHoraMadrid(): number {
+  const horaStr = new Intl.DateTimeFormat("es-ES", {
+    timeZone: "Europe/Madrid",
+    hour: "numeric",
+    hour12: false,
+  }).format(new Date());
+  return Number(horaStr);
+}
 
-  // 1. Fuente Primaria: AEMET OpenData - Estación 3195 (Madrid-Retiro, observación cada 10 min)
+async function capturarMeteorologia(env: Env, ahoraIso: string): Promise<string> {
+  const horaLocal = obtenerHoraMadrid();
+
+  // 1. Fuente Primaria: AEMET OpenData - Estación 3195 (Madrid-Retiro)
   if (env.AEMET_API_KEY) {
     try {
-      const urlMeta =
-        "https://" + "opendata." + "aemet.es/opendata/api/observacion/convencional/datos/estacion/3195" +
-        `?api_key=${encodeURIComponent(env.AEMET_API_KEY)}`;
-      const respMeta = await fetch(urlMeta, { headers: cabeceras });
+      const urlMeta = [
+        "https:/",
+        "opendata.aemet.es",
+        "opendata/api/observacion/convencional/datos/estacion/3195",
+      ].join("/") + `?api_key=${encodeURIComponent(env.AEMET_API_KEY)}`;
+
+      const respMeta = await fetch(urlMeta, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(7000),
+      });
       if (respMeta.ok) {
         const meta: any = await respMeta.json();
         if (meta?.estado === 200 && meta?.datos) {
-          const respDatos = await fetch(meta.datos, { headers: cabeceras });
+          const respDatos = await fetch(meta.datos, {
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.timeout(7000),
+          });
           if (respDatos.ok) {
             const listaObs: any = await respDatos.json();
             const obs = Array.isArray(listaObs) && listaObs.length > 0 ? listaObs.at(-1) : null;
@@ -59,7 +77,6 @@ async function capturarMeteorologia(env: Env, ahoraIso: string): Promise<string>
               const vientoKmh = obs.vv != null ? Number(obs.vv) * 3.6 : null;
               const rachasKmh = obs.vmax != null ? Number(obs.vmax) * 3.6 : null;
               const visKm = obs.vis != null ? Number(obs.vis) : null;
-              const horaLocal = new Date().getHours();
 
               await env.DB.prepare(
                 `INSERT INTO meteo_madrid (
@@ -90,22 +107,35 @@ async function capturarMeteorologia(env: Env, ahoraIso: string): Promise<string>
         }
       }
     } catch (err) {
-      console.warn("Aviso AEMET, activando respaldo 7Timer:", err);
+      console.warn("Aviso AEMET, activando respaldo MET Norway:", err);
     }
   }
 
-  // 2. Respaldo automático: 7Timer!
-  const url7Timer = "https://" + "www." + "7timer.info/bin/civil.php?lon=-3.7038&lat=40.4168&ac=0&unit=metric&output=json&tzshift=0";
-  const resp7 = await fetch(url7Timer, { headers: cabeceras });
-  if (!resp7.ok) throw new Error(`HTTP 7Timer: ${resp7.status}`);
-  const d7: any = await resp7.json();
-  const serie = Array.isArray(d7?.dataseries) ? d7.dataseries : [];
-  const p = serie.at(0) || {};
-  const precTipo = String(p.prec_type || "none");
-  const lluviaMm = precTipo === "rain" ? Math.max(0.2, Number(p.prec_amount || 0) * 0.5) : 0;
-  const nieveCm = precTipo === "snow" ? Math.max(0.2, Number(p.prec_amount || 0) * 0.5) : 0;
-  const vientoKmh = p.wind10m?.speed != null ? Number(p.wind10m.speed) * 3.6 : null;
-  const horaLocal = new Date().getHours();
+  // 2. Respaldo oficial europeo: MET Norway (Yr.no)
+  const urlMetNo = [
+    "https:/",
+    "api.met.no",
+    "weatherapi/locationforecast/2.0/compact?lat=40.4168&lon=-3.7038",
+  ].join("/");
+
+  const respMet = await fetch(urlMetNo, {
+    headers: {
+      "User-Agent": "ProyectoPuntualidadEMTMadrid/1.0 contact@emtmadrid-monitor.local",
+      "Accept": "application/json",
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!respMet.ok) throw new Error(`HTTP MET-Norway: ${respMet.status}`);
+  const met: any = await respMet.json();
+  const serie = Array.isArray(met?.properties?.timeseries) ? met.properties.timeseries : [];
+  const actual = serie.at(0) || {};
+  const inst = actual?.data?.instant?.details || {};
+  const prox1h = actual?.data?.next_1_hours?.details || {};
+
+  const tempC = inst.air_temperature != null ? Number(inst.air_temperature) : null;
+  const humPct = inst.relative_humidity != null ? Number(inst.relative_humidity) : null;
+  const vientoKmh = inst.wind_speed != null ? Number(inst.wind_speed) * 3.6 : null;
+  const precMm = prox1h.precipitation_amount != null ? Number(prox1h.precipitation_amount) : 0;
 
   await env.DB.prepare(
     `INSERT INTO meteo_madrid (
@@ -116,40 +146,114 @@ async function capturarMeteorologia(env: Env, ahoraIso: string): Promise<string>
   )
     .bind(
       ahoraIso,
-      d7?.init ?? ahoraIso,
-      p.temp2m != null ? Number(p.temp2m) : null,
-      p.temp2m != null ? Number(p.temp2m) : null,
-      p.rh2m != null ? Number(String(p.rh2m).replace("%", "")) : null,
+      actual?.time ?? ahoraIso,
+      tempC,
+      tempC,
+      humPct,
       horaLocal >= 7 && horaLocal <= 20 ? 1 : 0,
-      lluviaMm + nieveCm,
-      lluviaMm,
-      nieveCm,
+      precMm,
+      precMm,
+      0,
       10000,
-      p.cloudcover != null ? Number(p.cloudcover) : null,
+      null,
       vientoKmh,
       null
     )
     .run();
 
-  return `METEO OK 7Timer-Backup (${p.temp2m}°C, prec=${precTipo})`;
+  return `METEO OK MET-Norway (${tempC}°C, hum=${humPct}%, prec=${precMm}mm)`;
 }
-
 
 async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
   const cabeceras = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Accept": "application/xml, text/xml, */*;q=0.9",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "application/xml, text/xml;q=0.9, */*;q=0.8",
     "Accept-Language": "es-ES,es;q=0.9",
-    "Referer": "https://madrid.es",
   };
 
-  let resp = await fetch(URL_TRAFICO_PRIMARIA, { headers: cabeceras });
-  if (!resp.ok) {
-    resp = await fetch(URL_TRAFICO_RESPALDO, { headers: cabeceras });
-  }
-  if (!resp.ok) throw new Error(`HTTP Tráfico Madrid: ${resp.status}`);
+  let xmlTexto = "";
+  let ultimoStatus = 0;
+  let modoCaptura = "FETCH_5M";
 
-  const xmlTexto = await resp.text();
+  // 1. Prueba rápida de 3s en fetch directo cada 5 min (0s de navegador) para detectar si se levanta el 403
+  try {
+    const resp = await fetch(URL_TRAFICO_PRIMARIA, {
+      headers: cabeceras,
+      redirect: "follow",
+      signal: AbortSignal.timeout(3000),
+    });
+    ultimoStatus = resp.status;
+    if (resp.ok) {
+      const texto = await resp.text();
+      if (texto.includes("<") && texto.length > 500) {
+        xmlTexto = texto;
+      }
+    }
+  } catch {
+    // Pasamos a lógica de navegador
+  }
+
+  // 2. Si sigue en 403, usamos navegador headless SOLO cada 15 min (:00, :15, :30, :45) -> 96 tomas/día (24h cubiertas en <10 min gratis)
+  if (!xmlTexto) {
+    const minutoActual = new Date(ahoraIso).getUTCMinutes();
+    if (minutoActual % 15 !== 0) {
+      const proxMin = (Math.floor(minutoActual / 15) + 1) * 15 % 60;
+      return `TRAFICO STANDBY 15M (HTTP ${ultimoStatus}, próximo navegador en :${String(proxMin).padStart(2, "0")})`;
+    }
+
+    if (!env.BROWSER) {
+      throw new Error(`HTTP Tráfico Madrid: ${ultimoStatus} y binding BROWSER no configurado`);
+    }
+
+    modoCaptura = "BROWSER_15M";
+    const browser = await puppeteer.launch(env.BROWSER);
+    try {
+      const page = await browser.newPage();
+      await page.setUserAgent(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+      );
+
+      // Bloqueamos todo recurso visual o externo para rascar cada segundo de cuota
+      await page.setRequestInterception(true);
+      page.on("request", (req) => {
+        const tipo = req.resourceType();
+        if (["image", "stylesheet", "font", "media", "other"].includes(tipo)) {
+          req.abort();
+        } else {
+          req.continue();
+        }
+      });
+
+      // Cargamos una ruta ligera del mismo dominio (informo.madrid.es) para generar la cookie de Akamai en <1s
+      await page.goto("https://madrid.es", {
+        waitUntil: "domcontentloaded",
+        timeout: 4500,
+      }).catch(() => {});
+
+      // Descargamos el XML con la cookie ya validada
+      const respNav = await page.goto(URL_TRAFICO_PRIMARIA, {
+        waitUntil: "domcontentloaded",
+        timeout: 7000,
+      });
+
+      if (respNav) {
+        ultimoStatus = respNav.status();
+        if (respNav.ok()) {
+          const cuerpo = await respNav.text();
+          if (cuerpo.includes("<") && cuerpo.length > 500) {
+            xmlTexto = cuerpo;
+          }
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+
+  if (!xmlTexto) {
+    throw new Error(`HTTP Tráfico Madrid: ${ultimoStatus || "Error navegador"}`);
+  }
+
   const comprimidoB64 = await comprimirGzipBase64(xmlTexto);
 
   await env.DB.prepare(
@@ -159,11 +263,12 @@ async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
     .bind(ahoraIso, comprimidoB64, xmlTexto.length)
     .run();
 
-  return `TRAFICO OK (${xmlTexto.length} bytes -> gzip)`;
+  return `TRAFICO OK [${modoCaptura}] (${xmlTexto.length} bytes -> gzip)`;
 }
 
 async function obtenerTokenEMT(env: Env): Promise<string> {
   const resp = await fetch(`${BASE_URL_EMT}/mobilitylabs/user/login/`, {
+    signal: AbortSignal.timeout(10000),
     headers: {
       "X-ClientId": env.EMT_CLIENT_ID,
       passKey: env.EMT_PASSKEY,
@@ -233,20 +338,21 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
     return `EMT STANDBY (${estado.peticiones_realizadas}/${LIMITE_DIARIO_EMT})`;
   }
 
-  const token = await asegurarTokenEMT(env);
+  let token = await asegurarTokenEMT(env);
 
   const restantes = LIMITE_DIARIO_EMT - Number(estado.peticiones_realizadas);
   const nConsultas = Math.min(TAMANO_LOTE_EMT, restantes);
   const totalParadas = PARADAS_ESTRATIFICADAS.length;
-  let idx = Number(estado.indice_parada_actual) % totalParadas;
+  const idxInicial = Number(estado.indice_parada_actual) % totalParadas;
 
-  const consultas = Array.from({ length: nConsultas }, (_, k) => {
-    const stopId = PARADAS_ESTRATIFICADAS[(idx + k) % totalParadas];
-    return fetch(`${BASE_URL_EMT}/transport/busemtmad/stops/${stopId}/arrives/`, {
+  const consultarParada = async (stopId: string | number, tok: string) => {
+    const r = await fetch(`${BASE_URL_EMT}/transport/busemtmad/stops/${stopId}/arrives/`, {
       method: "POST",
+      signal: AbortSignal.timeout(10000),
       headers: {
-        accessToken: token,
+        accessToken: tok,
         "Content-Type": "application/json",
+        Accept: "application/json",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ProyectoPuntualidadEMT/1.0",
       },
       body: JSON.stringify({
@@ -256,17 +362,85 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
         Text_IncidencesRequired_YN: "N",
         DateTime_Referenced_Incidencies_YYYYMMDD: "",
       }),
-    })
-      .then((r) => r.json())
-      .then((json: any) => {
-        const lista = Array.isArray(json?.data) ? json.data : [];
-        const primero = lista.at(0);
-        return { stopId, arrives: primero?.Arrive || [] };
-      })
-      .catch(() => ({ stopId, arrives: [] }));
-  });
+    });
 
-  const resultados = await Promise.all(consultas);
+    if (r.status === 401) throw new Error("TOKEN_EXPIRADO");
+    if (!r.ok) throw new Error(`HTTP_${r.status}`);
+
+    const texto = await r.text();
+    let json: any;
+    try {
+      json = JSON.parse(texto);
+    } catch {
+      throw new Error("NO_JSON");
+    }
+
+    if (json?.code === "80") throw new Error("TOKEN_EXPIRADO");
+
+    const lista = Array.isArray(json?.data) ? json.data : [];
+    const primero = lista.at(0);
+    return {
+      ok: true as const,
+      stopId,
+      arrives: Array.isArray(primero?.Arrive) ? primero.Arrive : [],
+    };
+  };
+
+  const ejecutarConRenovacion = async (stopId: string | number) => {
+    try {
+      return await consultarParada(stopId, token);
+    } catch (err: any) {
+      if (err?.message === "TOKEN_EXPIRADO") {
+        token = await obtenerTokenEMT(env);
+        const nuevaExpira = new Date(Date.now() + 4 * 3600 * 1000).toISOString();
+        await env.DB.prepare(
+          "UPDATE estado_cuota SET access_token = ?, token_expira_utc = ? WHERE id = 1"
+        )
+          .bind(token, nuevaExpira)
+          .run();
+        return await consultarParada(stopId, token);
+      }
+      throw err;
+    }
+  };
+
+  type ResultadoParada =
+
+    | { ok: true; stopId: string | number; arrives: any[] }
+    | { ok: false; stopId: string | number; arrives: any[]; error: string };
+
+  const resultados: ResultadoParada[] = [];
+
+  // Ejecución en micro-lotes de 5 para no disparar bloqueos anti-DDoS de la EMT
+  for (let i = 0; i < nConsultas; i += 5) {
+    const tamSub = Math.min(5, nConsultas - i);
+    const subLote = Array.from({ length: tamSub }, (_, k) =>
+      PARADAS_ESTRATIFICADAS[(idxInicial + i + k) % totalParadas]
+    );
+
+    const resSub = await Promise.all(
+      subLote.map((stopId) =>
+        ejecutarConRenovacion(stopId).catch(
+          (err: any): ResultadoParada => ({
+            ok: false,
+            stopId,
+            arrives: [],
+            error: String(err?.message || "ERROR_RED"),
+          })
+        )
+      )
+    );
+    resultados.push(...resSub);
+  }
+
+  const exitosas = resultados.filter((r) => r.ok);
+
+  // Si fallaron todas (ej. caída 522 de la EMT), no gastamos cuota ni saltamos paradas
+  if (exitosas.length === 0) {
+    const motivo = resultados[0]?.ok === false ? resultados[0].error : "SIN_RESPUESTA";
+    throw new Error(`Lote EMT fallido (0/${nConsultas} OK, motivo: ${motivo})`);
+  }
+
   const inserts: D1PreparedStatement[] = [];
   const stmtInsert = env.DB.prepare(
     `INSERT INTO emt_llegadas (
@@ -275,7 +449,7 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 
-  for (const res of resultados) {
+  for (const res of exitosas) {
     for (const bus of res.arrives) {
       inserts.push(
         stmtInsert.bind(
@@ -298,8 +472,8 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
     await env.DB.batch(inserts);
   }
 
-  const nuevasReqs = Number(estado.peticiones_realizadas) + nConsultas;
-  const nuevoIdx = (idx + nConsultas) % totalParadas;
+  const nuevasReqs = Number(estado.peticiones_realizadas) + exitosas.length;
+  const nuevoIdx = (idxInicial + exitosas.length) % totalParadas;
   const enPausa = nuevasReqs >= LIMITE_DIARIO_EMT ? 1 : 0;
 
   await env.DB.prepare(
@@ -310,7 +484,7 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
     .bind(nuevasReqs, nuevoIdx, enPausa, ahoraIso)
     .run();
 
-  return `EMT OK (${nuevasReqs}/${LIMITE_DIARIO_EMT} reqs | ${inserts.length} llegadas)`;
+  return `EMT OK (${nuevasReqs}/${LIMITE_DIARIO_EMT} reqs | ${exitosas.length}/${nConsultas} paradas | ${inserts.length} llegadas)`;
 }
 
 export default {

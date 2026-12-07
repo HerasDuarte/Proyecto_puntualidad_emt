@@ -13,3 +13,6 @@ crons = [
   "*/5 * * * *",
   "*/15 * * * *"
 ]
+
+[browser]
+binding = "BROWSER"

@@ -66,3 +66,6 @@ CONFIG_TABLAS_REALTIME = {
         "dedup": ["timestamp_captura_utc"],
     },
 }
+
+# Archivo TypeScript de paradas estratificadas del Worker de Cloudflare
+RUTA_PARADAS_WORKER_TS = Path("cloudflare_worker/src/paradas.ts")

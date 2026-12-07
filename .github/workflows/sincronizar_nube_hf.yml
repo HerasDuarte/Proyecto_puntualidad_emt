@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
     # Permite ejecutarlo manualmente en cualquier momento desde la pestaña Actions
 
+permissions:
+  contents: write
+
 jobs:
   archivar-datos-nube:
     runs-on: ubuntu-latest
@@ -21,10 +24,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Instalar dependencias ligeras del archivador
+      - name: Instalar dependencias del archivador y geoprocesamiento
         run: |
           python -m pip install --upgrade pip
-          pip install polars pandas pyarrow requests python-dotenv "huggingface_hub>=0.26.0"
+          pip install polars pandas pyarrow requests python-dotenv shapely geopandas "huggingface_hub>=0.26.0"
 
       - name: Ejecutar volcado transaccional Cloudflare D1 -> Hugging Face
         env:
@@ -35,3 +38,17 @@ jobs:
         run: |
           python scripts/archivar_nube_a_hf.py
 
+      - name: Sincronizar paradas.ts en GitHub y redesplegar Worker si cambió el GTFS
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$(git status --porcelain cloudflare_worker/src/paradas.ts)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@https://github.com"
+            git add cloudflare_worker/src/paradas.ts
+            git commit -m "chore(worker): actualizar paradas estratificadas tras cambio GTFS"
+            git push
+            if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+              cd cloudflare_worker && npm ci && npx wrangler deploy
+            fi
+          fi

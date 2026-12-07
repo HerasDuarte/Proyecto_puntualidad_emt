@@ -44,6 +44,7 @@ from src.config import (
 )
 from src.utils import (
     HEADERS_HTTP_PROYECTO,
+    exportar_paradas_worker_ts,
 )
 from src.utils import (
     anexar_parquet_deduplicado as _anexar_parquet,
@@ -202,8 +203,8 @@ def auditar_y_actualizar_gtfs_diario() -> bool:
     """
     Audita diariamente las 8 tablas operativas del GTFS oficial de EMT Madrid.
     Si detecta cambios en alguna tabla operativa, guarda copia versionada en
-    data/processed/versiones_gtfs/, ejecuta el pipeline de limpieza/consolidación
-    y reconcilia los registros en cuarentena contra la nueva tabla maestra.
+    data/processed/versiones_gtfs/, ejecuta el pipeline de limpieza/consolidación,
+    regenera paradas.ts para el Worker y reconcilia los registros en cuarentena.
     """
     DIR_PROCESSED.mkdir(parents=True, exist_ok=True)
     DIR_VERSIONES_GTFS.mkdir(parents=True, exist_ok=True)
@@ -278,6 +279,7 @@ def auditar_y_actualizar_gtfs_diario() -> bool:
 
     subprocess.run([sys.executable, "scripts/pipeline_limpieza.py"], check=True)
     _mover_cuarentenas_a_subcarpeta()
+    exportar_paradas_worker_ts()
     subprocess.run([sys.executable, "scripts/construir_maestro_gtfs.py"], check=True)
 
     reconciliar_cuarentenas_gtfs(claves_cuarentena_previas, ruta_maestro_vigente)
@@ -295,7 +297,6 @@ def auditar_y_actualizar_gtfs_diario() -> bool:
     RUTA_HISTORIAL_GTFS.write_text(json.dumps(historial, indent=2, ensure_ascii=False), encoding="utf-8")
     logging.info(f"[GTFS] Nueva versión {etiqueta_hoy} integrada y reconstruida en {ruta_maestro_versionado}.")
     return True
-
 
 def ejecutar_sincronizacion() -> None:
     """Punto de entrada principal de sincronización nube -> disco local + vigilancia diaria GTFS."""
