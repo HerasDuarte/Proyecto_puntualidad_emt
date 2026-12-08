@@ -41,8 +41,9 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
   - Blindaje de cuota y control de *timeouts* en `capturarLoteEMT` ante errores `522` de MobilityLabs, conmutación adaptativa `5 min (fetch) / 15 min (Browser Rendering)` para sortear bloqueos `403` de Akamai en el XML de tráfico y actualización del respaldo meteorológico secundario a **MET Norway (`api.met.no`)**.
 - [x] **Desacoplamiento CI/CD, Observabilidad en UI y Almacenamiento ZSTD (`08/12/2026`):**
   - Creado workflow independiente de auditoría GTFS (`.github/workflows/auditar_gtfs.yml` + `scripts/auditar_gtfs_nube.py`), monitor centralizado de salud de APIs en `app/dashboard.py` y compresión `ZSTD` (nivel 3) con compactación `Int32` en los ficheros Parquet diarios.
-- [ ] **EDAs de Datos Dinámicos y Modelo 1 (*Baseline Estructural GTFS*):**
-  - Construir `notebooks/11_EDA_meteorologia.ipynb` (`docs/11_meteorologia_Dict.md`) y `notebooks/12_EDA_llegadas_emt.ipynb` (`docs/12_emt_realtime_Dict.md`).
+- [ ] **EDAs de Datos Dinámicos y Modelo 1 (En curso — Ventana de recolección longitudinal):**
+  - Desarrollar los cuadernos dinámicos `notebooks/11_EDA_meteorologia.ipynb` y `notebooks/12_EDA_llegadas_emt.ipynb` (incluyendo análisis temporal de tráfico urbano) con lectura adaptable mediante `polars.scan_parquet`.
+  - Incorporar una función reutilizable de **auditoría de continuidad temporal (detección automática de *gaps*)** por fuente para inventariar con precisión las interrupciones causadas por caídas externas de APIs (como la incidencia de MobilityLabs del 07–08/12/2026), documentarlas en los diccionarios `docs/11_...` y `docs/12_...` y aplicar cruce temporal con tolerancia (`join_asof`) sin imputación artificial.
   - Calcular la variable objetivo (`retraso_real_seg`) cruzando llegadas reales con `maestro_gtfs.parquet` y entrenar el **Modelo 1**, fijando el conjunto de validación (*test set*) y las métricas base (`MAE`, `RMSE`, `R²`).
 - [ ] **Modelo 2 — Entrenamiento y Evaluación con Contexto Vial (`GTFS + Tráfico`):**
   - Entrenar el **Modelo 2** incorporando las 7 variables espaciales de `src/sensores_trafico.py` mediante cruce temporal (`merge_asof`) sobre el mismo conjunto de validación y cuantificar la reducción de error respecto al Modelo 1.
