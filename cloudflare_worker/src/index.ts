@@ -8,6 +8,8 @@ export interface Env {
   EMT_PASSKEY: string;
   SYNC_SECRET_TOKEN: string;
   AEMET_API_KEY: string;
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_CHAT_ID?: string;
 }
 
 const BASE_URL_EMT = "https://" + "openapi." + "emtmadrid.es/v2";
@@ -253,7 +255,30 @@ async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
   }
 
   if (!xmlTexto) {
+    const esCuota = ultimoStatus === 429;
+    const msgCaida = esCuota
+      ? "🚨 *Tráfico Madrid:* Consumido el tiempo máximo gratuito de Browser Rendering hasta el reinicio UTC."
+      : `🚨 *Tráfico Madrid:* Fallo en ingesta primaria y de contingencia (HTTP ${ultimoStatus || "timeout/cuota"}).`;
+    await notificarCambioEstado(env, "trafico", "CAIDA", msgCaida, ahoraIso);
     throw new Error(`HTTP Tráfico Madrid: ${ultimoStatus || "Error navegador"}`);
+  }
+
+  if (modoCaptura === "BROWSER_20M") {
+    await notificarCambioEstado(
+      env,
+      "trafico",
+      "CONTINGENCIA",
+      "⚠️ *Tráfico Madrid:* Imposible ingesta directa mediante fetch (HTTP 403 WAF). Activada ingesta de emergencia mediante Browser Rendering (cada 20 min).",
+      ahoraIso
+    );
+  } else {
+    await notificarCambioEstado(
+      env,
+      "trafico",
+      "NORMAL",
+      "✅ *Tráfico Madrid:* Restablecido el servicio con normalidad mediante fetch directo.",
+      ahoraIso
+    );
   }
 
   const comprimidoB64 = await comprimirGzipBase64(xmlTexto);
@@ -489,6 +514,54 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
   return `EMT OK (${nuevasReqs}/${LIMITE_DIARIO_EMT} reqs | ${exitosas.length}/${nConsultas} paradas | ${inserts.length} llegadas)`;
 }
 
+async function notificarCambioEstado(
+  env: Env,
+  servicio: "trafico" | "emt" | "meteo",
+  nuevoEstado: "NORMAL" | "CONTINGENCIA" | "CAIDA",
+  mensaje: string,
+  ahoraIso: string
+): Promise<void> {
+  try {
+    const prev: any = await env.DB.prepare(
+      "SELECT estado FROM estado_alertas WHERE servicio = ?"
+    )
+      .bind(servicio)
+      .first();
+
+    const estadoAnterior = prev?.estado || "NORMAL";
+    if (estadoAnterior === nuevoEstado) {
+      return;
+    }
+
+    await env.DB.prepare(
+      `INSERT INTO estado_alertas (servicio, estado, ultimo_mensaje, actualizado_utc)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(servicio) DO UPDATE SET
+         estado = excluded.estado,
+         ultimo_mensaje = excluded.ultimo_mensaje,
+         actualizado_utc = excluded.actualizado_utc`
+    )
+      .bind(servicio, nuevoEstado, mensaje, ahoraIso)
+      .run();
+
+    if (env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_CHAT_ID) {
+      const hostTg = "api.telegram.org";
+      const urlTg = `https://${hostTg}/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`;
+      await fetch(urlTg, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: env.TELEGRAM_CHAT_ID,
+          text: mensaje,
+          parse_mode: "Markdown",
+        }),
+      });
+    }
+  } catch (err) {
+    console.error(`[ALERTA-${servicio}] Error gestionando notificación:`, err);
+  }
+}
+
 function compararTokensSeguro(recibido: string | null, esperado: string | undefined): boolean {
   if (!recibido || !esperado) return false;
   const encoder = new TextEncoder();
@@ -503,15 +576,77 @@ export default {
     const ahora = new Date();
     const ahoraIso = ahora.toISOString();
 
-    const tareas: Promise<string>[] = [];
-    if (event.cron === "*/3 * * * *") tareas.push(capturarLoteEMT(env, ahora));
-    if (event.cron === "*/5 * * * *") tareas.push(capturarTrafico(env, ahoraIso));
-    if (event.cron === "*/15 * * * *") tareas.push(capturarMeteorologia(env, ahoraIso));
+    const tareas: { servicio: "emt" | "trafico" | "meteo"; promesa: Promise<string> }[] = [];
+    if (event.cron === "*/3 * * * *") {
+      tareas.push({ servicio: "emt", promesa: capturarLoteEMT(env, ahora) });
+    }
+    if (event.cron === "*/5 * * * *") {
+      tareas.push({ servicio: "trafico", promesa: capturarTrafico(env, ahoraIso) });
+    }
+    if (event.cron === "*/15 * * * *") {
+      tareas.push({ servicio: "meteo", promesa: capturarMeteorologia(env, ahoraIso) });
+    }
 
-    const resultados = await Promise.allSettled(tareas);
-    const resumen = resultados.map((r) =>
-      r.status === "fulfilled" ? { ok: r.value } : { error: String(r.reason?.message || r.reason) }
-    );
+    const resultados = await Promise.allSettled(tareas.map((t) => t.promesa));
+    const resumen: any[] = [];
+
+    for (let i = 0; i < resultados.length; i++) {
+      const r = resultados[i];
+      const srv = tareas[i].servicio;
+
+      if (r.status === "fulfilled") {
+        resumen.push({ ok: r.value });
+        if (srv === "emt" && r.value.startsWith("EMT OK")) {
+          await notificarCambioEstado(
+            env,
+            "emt",
+            "NORMAL",
+            "✅ *EMT MobilityLabs:* Servicio restablecido con normalidad.",
+            ahoraIso
+          );
+        } else if (srv === "meteo") {
+          const usaRespaldo = r.value.includes("MET-Norway") || r.value.includes("Open-Meteo");
+          if (usaRespaldo) {
+            await notificarCambioEstado(
+              env,
+              "meteo",
+              "CONTINGENCIA",
+              "⚠️ *Meteorología:* AEMET OpenData sin respuesta. Activado respaldo europeo (MET Norway).",
+              ahoraIso
+            );
+          } else {
+            await notificarCambioEstado(
+              env,
+              "meteo",
+              "NORMAL",
+              "✅ *Meteorología:* Servicio primario AEMET Retiro operativo con normalidad.",
+              ahoraIso
+            );
+          }
+        }
+      } else {
+        const errMsg = String(r.reason?.message || r.reason);
+        resumen.push({ error: errMsg });
+        if (srv === "emt") {
+          await notificarCambioEstado(
+            env,
+            "emt",
+            "CAIDA",
+            `🚨 *EMT MobilityLabs:* Error o timeout en origen (${errMsg}). Cuota diaria protegida.`,
+            ahoraIso
+          );
+        } else if (srv === "meteo") {
+          await notificarCambioEstado(
+            env,
+            "meteo",
+            "CAIDA",
+            `🚨 *Meteorología:* Fallo en fuentes primaria y secundaria (${errMsg}).`,
+            ahoraIso
+          );
+        }
+      }
+    }
+
     console.log(`[${ahoraIso}] [${event.cron}]`, JSON.stringify(resumen));
   },
 
