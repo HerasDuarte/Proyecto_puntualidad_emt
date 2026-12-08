@@ -171,41 +171,49 @@ async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
     "Accept-Language": "es-ES,es;q=0.9",
   };
 
+  const urlsTrafico = [
+    URL_TRAFICO_PRIMARIA,
+    "https://madrid.es",
+  ];
+
   let xmlTexto = "";
   let ultimoStatus = 0;
   let modoCaptura = "FETCH_5M";
 
-  // 1. Prueba rápida de 3s en fetch directo cada 5 min (0s de navegador) para detectar si se levanta el 403
-  try {
-    const resp = await fetch(URL_TRAFICO_PRIMARIA, {
-      headers: cabeceras,
-      redirect: "follow",
-      signal: AbortSignal.timeout(3000),
-    });
-    ultimoStatus = resp.status;
-    if (resp.ok) {
-      const texto = await resp.text();
-      if (texto.includes("<") && texto.length > 500) {
-        xmlTexto = texto;
+  // 1. Prueba rápida en fetch directo (primaria Informo + espejo Datos Abiertos) sin gastar cuota de navegador
+  for (const urlActual of urlsTrafico) {
+    try {
+      const resp = await fetch(urlActual, {
+        headers: cabeceras,
+        redirect: "follow",
+        signal: AbortSignal.timeout(3000),
+      });
+      ultimoStatus = resp.status;
+      if (resp.ok) {
+        const texto = await resp.text();
+        if (texto.includes("<") && texto.length > 500) {
+          xmlTexto = texto;
+          break;
+        }
       }
+    } catch {
+      // Probamos siguiente URL o pasamos a modo navegador
     }
-  } catch {
-    // Pasamos a lógica de navegador
   }
 
-  // 2. Si sigue en 403, usamos navegador headless SOLO cada 15 min (:00, :15, :30, :45) -> 96 tomas/día (24h cubiertas en <10 min gratis)
+  // 2. Si ambos devuelven 403, usamos navegador headless SOLO cada 20 min (:00, :20, :40 -> 72 tomas/día, <5 min gratis)
   if (!xmlTexto) {
     const minutoActual = new Date(ahoraIso).getUTCMinutes();
-    if (minutoActual % 15 !== 0) {
-      const proxMin = (Math.floor(minutoActual / 15) + 1) * 15 % 60;
-      return `TRAFICO STANDBY 15M (HTTP ${ultimoStatus}, próximo navegador en :${String(proxMin).padStart(2, "0")})`;
+    if (minutoActual % 20 !== 0) {
+      const proxMin = ((Math.floor(minutoActual / 20) + 1) * 20) % 60;
+      return `TRAFICO STANDBY 20M (HTTP ${ultimoStatus}, próximo navegador en :${String(proxMin).padStart(2, "0")})`;
     }
 
     if (!env.BROWSER) {
       throw new Error(`HTTP Tráfico Madrid: ${ultimoStatus} y binding BROWSER no configurado`);
     }
 
-    modoCaptura = "BROWSER_15M";
+    modoCaptura = "BROWSER_20M";
     const browser = await puppeteer.launch(env.BROWSER);
     try {
       const page = await browser.newPage();
@@ -213,7 +221,7 @@ async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
       );
 
-      // Bloqueamos todo recurso visual o externo para rascar cada segundo de cuota
+      // Bloqueamos todo recurso visual o externo para minimizar tiempo de sesión
       await page.setRequestInterception(true);
       page.on("request", (req) => {
         const tipo = req.resourceType();
@@ -224,16 +232,10 @@ async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
         }
       });
 
-      // Cargamos una ruta ligera del mismo dominio (informo.madrid.es) para generar la cookie de Akamai en <1s
-      await page.goto("https://madrid.es", {
-        waitUntil: "domcontentloaded",
-        timeout: 4500,
-      }).catch(() => {});
-
-      // Descargamos el XML con la cookie ya validada
+      // Navegamos directamente al XML oficial (sin carga previa extra)
       const respNav = await page.goto(URL_TRAFICO_PRIMARIA, {
         waitUntil: "domcontentloaded",
-        timeout: 7000,
+        timeout: 8000,
       });
 
       if (respNav) {
