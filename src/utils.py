@@ -196,7 +196,10 @@ def firmar_grafico_emt(fig) -> None:
     )
 
 def anexar_parquet_deduplicado(df_nuevo: pd.DataFrame, ruta_parquet: Path, cols_dedup: list[str]) -> int:
-    """Anexa filas nuevas a un fichero Parquet evitando duplicados y retorna filas finales."""
+    """
+    Anexa filas nuevas a un fichero Parquet evitando duplicados, optimiza
+    enteros a 32 bits y guarda con compresión ZSTD (nivel 3).
+    """
     ruta_parquet.parent.mkdir(parents=True, exist_ok=True)
     if ruta_parquet.exists():
         df_existente = pd.read_parquet(ruta_parquet)
@@ -205,9 +208,19 @@ def anexar_parquet_deduplicado(df_nuevo: pd.DataFrame, ruta_parquet: Path, cols_
         df_total = df_nuevo.copy()
 
     df_total = df_total.drop_duplicates(subset=cols_dedup, keep="last").reset_index(drop=True)
-    df_total.to_parquet(ruta_parquet, index=False)
-    return len(df_total)
 
+    # Compactación segura de enteros a 32 bits sin alterar precisión decimal
+    for col in df_total.select_dtypes(include=["int64"]).columns:
+        if df_total[col].min() >= -2_147_483_648 and df_total[col].max() <= 2_147_483_647:
+            df_total[col] = df_total[col].astype("int32")
+
+    df_total.to_parquet(
+        ruta_parquet,
+        index=False,
+        compression="zstd",
+        compression_level=3,
+    )
+    return len(df_total)
 
 def parsear_xml_trafico_gzip(xml_gzip_b64: str, ts_captura_utc: str) -> pd.DataFrame:
     """Descomprime un boletín XML GZIP de D1 y devuelve los sensores operativos saneados."""

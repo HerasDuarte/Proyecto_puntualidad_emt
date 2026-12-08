@@ -184,7 +184,7 @@ def cargar_catalogo_gtfs() -> dict[str, pd.DataFrame]:
     return catalogo
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=1800)
 def cargar_historial_gtfs() -> tuple[list[dict[str, Any]], str]:
     """Carga el historial GTFS desde Hugging Face o desde repositorio local."""
     dataset_id, hf_token = obtener_config_hf()
