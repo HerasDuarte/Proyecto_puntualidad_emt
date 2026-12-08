@@ -487,6 +487,15 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
   return `EMT OK (${nuevasReqs}/${LIMITE_DIARIO_EMT} reqs | ${exitosas.length}/${nConsultas} paradas | ${inserts.length} llegadas)`;
 }
 
+function compararTokensSeguro(recibido: string | null, esperado: string | undefined): boolean {
+  if (!recibido || !esperado) return false;
+  const encoder = new TextEncoder();
+  const a = encoder.encode(recibido);
+  const b = encoder.encode(esperado);
+  if (a.byteLength !== b.byteLength) return false;
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+
 export default {
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     const ahora = new Date();
@@ -514,7 +523,7 @@ export default {
       url.searchParams.get("token");
 
     if (url.pathname === "/api/export" || url.pathname === "/api/purge") {
-      if (!env.SYNC_SECRET_TOKEN || token !== env.SYNC_SECRET_TOKEN) {
+      if (!compararTokensSeguro(token, env.SYNC_SECRET_TOKEN)) {
         return new Response("No autorizado", { status: 401 });
       }
     }
