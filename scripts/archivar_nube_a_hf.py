@@ -93,11 +93,31 @@ def respaldar_snapshot_gtfs_en_hf(api: HfApi, dataset_id: str) -> bool:
     Audita diariamente las 8 tablas operativas de gtfs_emt.zip.
     Si detecta cambios respecto al último registro guardado en Hugging Face,
     sube gtfs_snapshots/gtfs_YYYYMMDD.zip y actualiza historial_gtfs_nube.json.
+    Registra siempre el estado explícito del último intento ('ok' / 'error').
     """
+    ahora_utc = datetime.now(timezone.utc).isoformat()
     try:
         zip_bytes = _descargar_zip_gtfs_oficial()
     except Exception as exc:
         logging.warning(f"[HF-GTFS] No se pudo descargar gtfs_emt.zip hoy ({exc}).")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            ruta_hist_tmp = Path(tmp_dir) / "historial_gtfs_nube.json"
+            if _descargar_fichero_remoto_si_existe(
+                api, dataset_id, RUTA_HISTORIAL_GTFS_HF, ruta_hist_tmp
+            ):
+                historial = json.loads(ruta_hist_tmp.read_text(encoding="utf-8"))
+                if historial:
+                    historial[-1]["estado_ultimo_intento"] = "error"
+                    historial[-1]["ultimo_intento_utc"] = ahora_utc
+                    api.upload_file(
+                        path_or_fileobj=json.dumps(
+                            historial, indent=2, ensure_ascii=False
+                        ).encode("utf-8"),
+                        path_in_repo=RUTA_HISTORIAL_GTFS_HF,
+                        repo_id=dataset_id,
+                        repo_type="dataset",
+                        commit_message="chore(gtfs): registrar fallo de conexión con portal CKAN",
+                    )
         return False
 
     hashes_remotos = _calcular_hashes_operativos_zip(zip_bytes)
@@ -117,10 +137,11 @@ def respaldar_snapshot_gtfs_en_hf(api: HfApi, dataset_id: str) -> bool:
             if hashes_previos.get(tabla) != h
         ]
 
-        ahora_utc = datetime.now(timezone.utc).isoformat()
         if not tablas_cambiadas and historial:
             etiqueta_vigente = historial[-1]["version_tag"]
             historial[-1]["ultima_verificacion_utc"] = ahora_utc
+            historial[-1]["ultimo_intento_utc"] = ahora_utc
+            historial[-1]["estado_ultimo_intento"] = "ok"
             api.upload_file(
                 path_or_fileobj=json.dumps(
                     historial, indent=2, ensure_ascii=False
@@ -156,6 +177,8 @@ def respaldar_snapshot_gtfs_en_hf(api: HfApi, dataset_id: str) -> bool:
             "version_tag": etiqueta_hoy,
             "detectado_utc": ahora_utc,
             "ultima_verificacion_utc": ahora_utc,
+            "ultimo_intento_utc": ahora_utc,
+            "estado_ultimo_intento": "ok",
             "tablas_modificadas": tablas_cambiadas,
             "hashes_tablas": hashes_remotos,
             "ruta_zip": ruta_zip_remoto,
@@ -173,7 +196,6 @@ def respaldar_snapshot_gtfs_en_hf(api: HfApi, dataset_id: str) -> bool:
             ),
         ]
 
-        # Regenerar automáticamente el catálogo ligero del dashboard y paradas.ts del Worker
         dir_gtfs_tmp = Path(tmp_dir) / "gtfs_nuevo"
         dir_cat_tmp = Path(tmp_dir) / "catalogo_nuevo"
         dir_gtfs_tmp.mkdir(parents=True, exist_ok=True)
@@ -470,9 +492,6 @@ def ejecutar_archivado_nube() -> None:
     for tabla in ("emt_llegadas", "trafico_xml_raw", "meteo_madrid"):
         n = archivar_tabla_d1_a_hf(api, dataset_id, base_url, sync_token, tabla)
         logging.info(f"Resumen [{tabla}]: {n} registros archivados en Hugging Face.")
-
-    respaldar_snapshot_gtfs_en_hf(api, dataset_id)
-
 
 if __name__ == "__main__":
     ejecutar_archivado_nube()

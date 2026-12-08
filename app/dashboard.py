@@ -1,6 +1,7 @@
 ﻿import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,16 @@ st.set_page_config(
     layout="wide",
 )
 
+st.markdown(
+    """
+    <style>
+    div[data-testid="stMetricValue"] {
+        font-size: 1.35rem !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 def obtener_config_hf() -> tuple[str, str | None]:
     """Obtiene dataset ID y token de Hugging Face desde entorno o secrets."""
@@ -236,6 +247,92 @@ def traza_densidad_mapa(**kwargs: Any) -> Any:
         go.Densitymap(**kwargs) if USA_SCATTERMAP else go.Densitymapbox(**kwargs)
     )
 
+def evaluar_salud_fuentes(
+    datos_live: dict[str, Any],
+    historial_gtfs: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """
+    Evalúa de forma centralizada la disponibilidad de las 4 fuentes externas
+    a partir de los pulsos registrados en D1 y el historial GTFS, sin realizar
+    peticiones adicionales de red.
+    """
+    ahora_utc = datetime.now(timezone.utc)
+
+    def _minutos_desde(ts_iso: str | None) -> float | None:
+        if not ts_iso:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(ts_iso).replace("Z", "+00:00"))
+            return (ahora_utc - dt).total_seconds() / 60.0
+        except Exception:
+            return None
+
+    # 1. API Tiempo Real EMT (MobilityLabs)
+    cuota_cron = datos_live.get("estado_cuota_emt") or {}
+    reqs_hoy = int(cuota_cron.get("peticiones_realizadas", 0))
+    ult_llegadas = datos_live.get("ultimas_llegadas") or []
+    ts_emt = (
+        ult_llegadas[0].get("timestamp_captura_utc") if ult_llegadas else None
+    )
+    min_emt = _minutos_desde(ts_emt)
+
+    if reqs_hoy == 0 and ahora_utc.hour >= 1:
+        emt_ok = False
+        msg_emt = (
+            "⏸️ **Servicio MobilityLabs EMT sin respuesta en origen:** "
+            "No se han recibido lecturas en tiempo real hoy. El recolector "
+            "permanece en espera protegida sin consumir cuota hasta su restablecimiento."
+        )
+    elif min_emt is not None and min_emt > 25:
+        emt_ok = False
+        msg_emt = (
+            f"⏸️ **API MobilityLabs EMT degradada:** Última lectura recibida "
+            f"hace {int(min_emt)} min. Esperando restablecimiento del servidor."
+        )
+    else:
+        emt_ok = True
+        msg_emt = "✅ API MobilityLabs EMT operativa."
+
+    # 2. Portal CKAN GTFS (datos.emtmadrid.es)
+    vigente = historial_gtfs[-1] if historial_gtfs else {}
+    estado_gtfs = vigente.get("estado_ultimo_intento", "ok")
+    if estado_gtfs == "error":
+        gtfs_ok = False
+        msg_gtfs = (
+            "⚠️ **Portal CKAN (`datos.emtmadrid.es`) sin servicio:** "
+            "No ha sido posible descargar el paquete `gtfs_emt.zip`, en la "
+            "última auditoría. Se mantiene activo el último catálogo validado."
+        )
+    else:
+        gtfs_ok = True
+        msg_gtfs = "✅ Portal CKAN GTFS operativo."
+
+    # 3. Tráfico Ayuntamiento de Madrid (Informo)
+    trafico_s = datos_live.get("trafico_actual") or {}
+    min_traf = _minutos_desde(trafico_s.get("timestamp_captura_utc"))
+    if min_traf is None or min_traf > 35:
+        traf_ok = False
+        msg_traf = "⚠️ Boletín de Tráfico Informo con retraso o sin datos recientes."
+    else:
+        traf_ok = True
+        msg_traf = f"✅ Tráfico Madrid operativo (última toma hace {int(min_traf)} min)."
+
+    # 4. Meteorología (AEMET Retiro / MET Norway)
+    meteo_s = datos_live.get("meteo_actual") or {}
+    min_met = _minutos_desde(meteo_s.get("timestamp_captura_utc"))
+    if min_met is None or min_met > 45:
+        met_ok = False
+        msg_met = "⚠️ Servicio meteorológico sin lecturas recientes."
+    else:
+        met_ok = True
+        msg_met = f"✅ Meteorología operativa (última toma hace {int(min_met)} min)."
+
+    return {
+        "emt": {"ok": emt_ok, "mensaje": msg_emt},
+        "gtfs": {"ok": gtfs_ok, "mensaje": msg_gtfs},
+        "trafico": {"ok": traf_ok, "mensaje": msg_traf},
+        "meteo": {"ok": met_ok, "mensaje": msg_met},
+    }
 
 # --- Carga compartida inicial ---
 datos_live: dict[str, Any] = {}
@@ -261,6 +358,16 @@ try:
     catalogo = cargar_catalogo_gtfs()
 except Exception as exc:
     error_catalogo = str(exc)
+
+historial_gtfs: list[dict[str, Any]] = []
+origen_gtfs_hist = "Sin registros todavía"
+error_hist_gtfs: str | None = None
+try:
+    historial_gtfs, origen_gtfs_hist = cargar_historial_gtfs()
+except Exception as exc:
+    error_hist_gtfs = str(exc)
+
+salud_fuentes = evaluar_salud_fuentes(datos_live, historial_gtfs)
 
 # --- Cabecera principal ---
 col_titulo, col_boton = st.columns((4, 1))
@@ -779,9 +886,15 @@ with tab_viajero:
             # 2. Datos de hoy desde el Worker
             datos_ten = cargar_tension_hoy(URL_API_TENSION)
             regs = datos_ten.get("registros") or []
-            if not regs and df_historico_ten.empty:
-                st.info("Aún no hay suficientes capturas ni histórico de tensión disponible.")
-            else:
+            if not regs:
+                if not salud_fuentes["emt"]["ok"]:
+                    st.info(salud_fuentes["emt"]["mensaje"])
+                else:
+                    st.info(
+                        "Aún no hay suficientes capturas en el día de hoy para "
+                        "calcular el semáforo de tensión."
+                    )
+            if regs or not df_historico_ten.empty:
                 if regs:
                     df_ten = pd.DataFrame(regs)
                     df_ten["stop_id"] = df_ten["stop_id"].astype(str).str.strip()
@@ -1109,6 +1222,12 @@ with tab_salud:
             hora_met_s,
             f"{temp_s:.1f} °C" if temp_s is not None else "N/D",
         )
+    st.markdown("##### 🩺 Estado de Disponibilidad de Fuentes Externas")
+    e1, e2, e3, e4 = st.columns(4)
+    e1.write(salud_fuentes["emt"]["mensaje"].split(":")[0].replace("**", ""))
+    e2.write(salud_fuentes["gtfs"]["mensaje"].split(":")[0].replace("**", ""))
+    e3.write(salud_fuentes["trafico"]["mensaje"].split("(")[0])
+    e4.write(salud_fuentes["meteo"]["mensaje"].split("(")[0])
 
     st.divider()
     st.subheader(
@@ -1119,7 +1238,7 @@ with tab_salud:
         st.caption(f"Origen de datos: **{origen_gtfs_hist}**")
         if historial_gtfs:
             vigente = historial_gtfs[-1]
-            c1, c2, c3 = st.columns(3)
+            c1, c2, c3 = st.columns([1, 1.4, 1.4])
             c1.metric(
                 "📦 Versión GTFS vigente", vigente.get("version_tag", "N/D")
             )
@@ -1134,6 +1253,9 @@ with tab_salud:
                     or vigente.get("detectado_utc")
                 ),
             )
+
+            if not salud_fuentes["gtfs"]["ok"]:
+                st.warning(salud_fuentes["gtfs"]["mensaje"])
 
             for item in reversed(historial_gtfs):
                 v_tag = item.get("version_tag", "N/D")
