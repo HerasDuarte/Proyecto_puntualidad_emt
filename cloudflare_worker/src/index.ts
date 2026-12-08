@@ -216,8 +216,9 @@ async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
     }
 
     modoCaptura = "BROWSER_20M";
-    const browser = await puppeteer.launch(env.BROWSER);
+    let browser: any = null;
     try {
+      browser = await puppeteer.launch(env.BROWSER);
       const page = await browser.newPage();
       await page.setUserAgent(
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -249,8 +250,15 @@ async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
           }
         }
       }
+    } catch (err: any) {
+      const msgErr = String(err?.message || err);
+      if (msgErr.includes("429") || msgErr.toLowerCase().includes("rate limit")) {
+        ultimoStatus = 429;
+      }
     } finally {
-      await browser.close();
+      if (browser) {
+        await browser.close();
+      }
     }
   }
 
