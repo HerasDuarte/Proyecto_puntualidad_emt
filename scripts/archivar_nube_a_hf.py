@@ -48,8 +48,10 @@ from src.utils import (
     ZONA_MADRID,
     auditar_cuarentenas_gtfs_zip,
     comparar_zips_gtfs,
+    ejecutar_con_reintentos,
     exportar_paradas_worker_ts,
     extraer_contexto_madrid,
+    validar_esquema_realtime,
 )
 from src.utils import (
     anexar_parquet_deduplicado as _anexar_parquet,
@@ -389,20 +391,23 @@ def actualizar_resumen_tension_diaria_hf(
 
 
 def archivar_tabla_d1_a_hf(api: HfApi, dataset_id: str, base_url: str, sync_token: str, tabla: str) -> int:
-    """Descarga lotes pendientes de una tabla D1, fusiona en Parquet en Hugging Face y purga D1."""
+    """Descarga lotes pendientes de una tabla D1, valida esquema, fusiona en Parquet en HF con reintentos y purga D1."""
     cfg = CONFIG_TABLAS[tabla]
     sub = cfg["subcarpeta"]
     prefijo = cfg["prefijo"]
     dedup = cfg["dedup"]
+    cols_obligatorias = cfg.get("columnas_obligatorias", dedup)
     total_procesadas = 0
     lotes_emt: list[pd.DataFrame] = list()
 
     while True:
-        resp = requests.get(
+        resp = ejecutar_con_reintentos(
+            requests.get,
             f"{base_url}/api/export",
             params={"table": tabla},
             headers={**HEADERS_HTTP_PROYECTO, "X-Sync-Token": sync_token},
             timeout=60,
+            descripcion=f"exportación D1 ({tabla})",
         )
         resp.raise_for_status()
         filas = resp.json().get("rows", list())
@@ -434,11 +439,23 @@ def archivar_tabla_d1_a_hf(api: HfApi, dataset_id: str, base_url: str, sync_toke
             tmp_path = Path(tmp_dir)
             for dia, lista_dfs in sorted(dfs_por_dia.items()):
                 df_lote_dia = pd.concat(lista_dfs, ignore_index=True)
+                validar_esquema_realtime(
+                    df_lote_dia,
+                    columnas_obligatorias=cols_obligatorias,
+                    nombre_tabla=f"{tabla}_{dia}",
+                )
                 nombre_fichero = f"{prefijo}_{dia}.parquet"
                 ruta_remota = f"realtime/{sub}/{nombre_fichero}"
                 ruta_trabajo = tmp_path / nombre_fichero
 
-                _descargar_fichero_remoto_si_existe(api, dataset_id, ruta_remota, ruta_trabajo)
+                ejecutar_con_reintentos(
+                    _descargar_fichero_remoto_si_existe,
+                    api,
+                    dataset_id,
+                    ruta_remota,
+                    ruta_trabajo,
+                    descripcion=f"descarga previa HF ({ruta_remota})",
+                )
                 filas_finales = _anexar_parquet(df_lote_dia, ruta_trabajo, dedup)
                 logging.info(f"[{tabla}] {ruta_remota} actualizado ({filas_finales:,} filas totales).")
 
@@ -448,19 +465,23 @@ def archivar_tabla_d1_a_hf(api: HfApi, dataset_id: str, base_url: str, sync_toke
 
             if operaciones:
                 ts_commit = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-                api.create_commit(
+                ejecutar_con_reintentos(
+                    api.create_commit,
                     repo_id=dataset_id,
                     repo_type="dataset",
                     operations=operaciones,
                     commit_message=f"data({sub}): archivar lote {tabla} ({ts_commit})",
+                    descripcion=f"commit HF ({tabla})",
                 )
 
         # Purgar en Cloudflare D1 únicamente tras confirmar el commit en Hugging Face
-        resp_purge = requests.post(
+        resp_purge = ejecutar_con_reintentos(
+            requests.post,
             f"{base_url}/api/purge",
             json={"table": tabla, "max_id": max_id},
             headers={**HEADERS_HTTP_PROYECTO, "X-Sync-Token": sync_token},
             timeout=30,
+            descripcion=f"purga D1 ({tabla})",
         )
         resp_purge.raise_for_status()
         total_procesadas += len(filas)
@@ -475,7 +496,6 @@ def archivar_tabla_d1_a_hf(api: HfApi, dataset_id: str, base_url: str, sync_toke
             logging.warning("[HF-TENSION] Error generando resumen diario (%s).", exc)
 
     return total_procesadas
-
 
 def ejecutar_archivado_nube() -> None:
     """Punto de entrada principal del archivado automático Cloudflare D1 -> Hugging Face."""

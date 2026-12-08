@@ -54,16 +54,34 @@ CONFIG_TABLAS_REALTIME = {
         "subcarpeta": "emt",
         "prefijo": "emt_llegadas",
         "dedup": ["timestamp_captura_utc", "stop_id", "line", "bus_id"],
+        "columnas_obligatorias": [
+            "timestamp_captura_utc",
+            "stop_id",
+            "line",
+            "bus_id",
+            "estimate_arrive",
+        ],
     },
     "trafico_xml_raw": {
         "subcarpeta": "trafico",
         "prefijo": "trafico_sensores",
         "dedup": ["timestamp_captura_utc", "idelem"],
+        "columnas_obligatorias": [
+            "timestamp_captura_utc",
+            "idelem",
+            "intensidad",
+            "ocupacion",
+            "carga",
+        ],
     },
     "meteo_madrid": {
         "subcarpeta": "meteorologia",
         "prefijo": "meteo_madrid",
         "dedup": ["timestamp_captura_utc"],
+        "columnas_obligatorias": [
+            "timestamp_captura_utc",
+            "temperatura_c",
+        ],
     },
 }
 

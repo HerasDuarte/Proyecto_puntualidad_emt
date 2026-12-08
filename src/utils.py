@@ -195,6 +195,62 @@ def firmar_grafico_emt(fig) -> None:
         style="italic",
     )
 
+def validar_esquema_realtime(
+    df: pd.DataFrame,
+    columnas_obligatorias: list[str],
+    nombre_tabla: str = "realtime",
+) -> None:
+    """
+    Valida que el DataFrame contenga todas las columnas mínimas exigidas,
+    no esté completamente vacío en sus claves y tenga timestamps no nulos.
+    Lanza ValueError si detecta una ruptura de esquema en origen.
+    """
+    if df.empty:
+        raise ValueError(f"[Esquema {nombre_tabla}] El DataFrame está vacío.")
+
+    faltantes = [col for col in columnas_obligatorias if col not in df.columns]
+    if faltantes:
+        raise ValueError(
+            f"[Esquema {nombre_tabla}] Faltan columnas obligatorias: {faltantes}. "
+            f"Columnas recibidas: {list(df.columns)}"
+        )
+
+    if "timestamp_captura_utc" in df.columns and df["timestamp_captura_utc"].isna().all():
+        raise ValueError(
+            f"[Esquema {nombre_tabla}] Todos los timestamps de captura son nulos."
+        )
+
+
+def ejecutar_con_reintentos(
+    funcion,
+    *args,
+    intentos: int = 3,
+    espera_base_seg: float = 2.0,
+    descripcion: str = "operación remota",
+    **kwargs,
+):
+    """
+    Ejecuta una función de red/API con reintentos y backoff exponencial
+    (2s, 4s, 8s...) ante fallos transitorios de conexión o HTTP 5xx.
+    """
+    ultimo_error: Exception | None = None
+    for intento in range(1, intentos + 1):
+        try:
+            return funcion(*args, **kwargs)
+        except Exception as exc:
+            ultimo_error = exc
+            if intento == intentos:
+                break
+            pausa = espera_base_seg * (2 ** (intento - 1))
+            logging.warning(
+                f"[Reintento {intento}/{intentos}] Fallo en {descripcion} ({exc}). "
+                f"Reintentando en {pausa:.1f}s..."
+            )
+            time.sleep(pausa)
+    raise RuntimeError(
+        f"Error definitivo tras {intentos} intentos en {descripcion}: {ultimo_error}"
+    ) from ultimo_error
+
 def anexar_parquet_deduplicado(df_nuevo: pd.DataFrame, ruta_parquet: Path, cols_dedup: list[str]) -> int:
     """
     Anexa filas nuevas a un fichero Parquet evitando duplicados, optimiza
