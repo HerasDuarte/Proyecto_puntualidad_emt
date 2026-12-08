@@ -26,7 +26,8 @@ Proyecto_puntualidad_emt/
 │   └── workflows/
 │       ├── ci_tests.yml                 # Integración continua automática (ruff + pytest)
 │       ├── sincronizar_nube_hf.yml      # Archivado diario Cloudflare D1 -> Hugging Face
-|       └── auditar_gtfs.yml             # Auditoría Diaria GTFS: Verificación SHA-256, catálogo y Worker
+│       ├── auditar_gtfs.yml             # Auditoría diaria independiente del catálogo GTFS y Worker
+│       └── vigilar_salud.yml            # Vigilancia proactiva cada 3h de disponibilidad de APIs
 ├── app/
 │   └── dashboard.py                     # Cuadro de mando interactivo en producción (Streamlit)
 ├── cloudflare_worker/
@@ -69,7 +70,8 @@ Proyecto_puntualidad_emt/
 │   ├── sincronizar_desde_cloudflare.py  # Sincronización D1 -> local, auditoría GTFS y cuarentenas
 │   ├── archivar_nube_a_hf.py            # Volcado transaccional D1 -> Hugging Face + snapshots GTFS
 |   ├── auditar_gtfs_nube.py             # Auditoría diaria independiente del GTFS oficial y regeneración de paradas.ts
-│   └── descargar_historico_hf.py        # Descarga incremental desde Hugging Face para modelado
+│   ├── descargar_historico_hf.py        # Descarga incremental local desde Hugging Face a data/raw/realtime/
+│   └── vigilar_salud_nube.py            # Vigilante de latido D1 con notificaciones de alerta a Telegram
 ├── tests/
 │   └── test_pipeline.py                 # Suite de 28 pruebas unitarias y de integración (pytest)
 ├── pyproject.toml                       # Empaquetado PEP 621 y configuración de pytest / ruff
@@ -185,6 +187,7 @@ pytest
 - **Archivado Autónomo Cloud-to-Cloud (`sincronizar_nube_hf.yml`):** Cada madrugada, un flujo programado en GitHub Actions ejecuta `scripts/archivar_nube_a_hf.py` para extraer de forma transaccional los registros acumulados en D1, optimizar enteros a `Int32` y anexarlos en **Apache Parquet comprimido con ZSTD (nivel 3)** en Hugging Face Datasets (`HerasDuarte/emt-madrid-realtime-data`). Solo tras confirmar la subida se purgan los registros archivados en D1.
 - **Auditoría Independiente del Catálogo GTFS (`auditar_gtfs.yml`):** Un segundo *workflow* diario ejecuta `scripts/auditar_gtfs_nube.py` para verificar los *hashes* SHA-256 de las 8 tablas operativas frente a `datos.emtmadrid.es`, registrar el estado explícito del último intento (`'ok'` / `'error'`) y, si detecta novedades, actualizar los catálogos de Streamlit, regenerar `cloudflare_worker/src/paradas.ts` y redesplegar el Worker mediante `wrangler`.
 - **Descarga Incremental Local:** El módulo `scripts/descargar_historico_hf.py` sincroniza localmente desde Hugging Face únicamente los archivos `.parquet` que aún no existen en `data/raw/realtime/`.
+- **Observabilidad Proactiva y Alertas por Transición de Estado:** El Worker mantiene una máquina de estados persistente en D1 (`estado_alertas`) y envía notificaciones instantáneas vía **Telegram Bot API** únicamente cuando un servicio cambia de estado (`NORMAL`, `CONTINGENCIA` o `CAIDA`), complementado por un flujo de respaldo cada 3 horas en GitHub Actions (`vigilar_salud.yml`).
 
 ---
 
