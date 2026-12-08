@@ -14,7 +14,10 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
 >   * *Blindaje de cuota EMT y micro-lotes:* Añadidos `AbortSignal.timeout(10000)`, renovación automática de `accessToken` ante expiración (`HTTP 401` / `code: 80`), división en sub-lotes de 5 peticiones y actualización de cuota/índice únicamente sobre respuestas válidas (evitando consumo de cupo o salto de paradas durante caídas HTTP `522` de MobilityLabs).
 >   * *Respaldo meteorológico europeo (`MET Norway`):* Sustituido el respaldo secundario `7Timer!` por **MET Norway (`api.met.no`)** ante caídas de AEMET OpenData y corregido el cálculo de `es_de_dia` a zona horaria local `Europe/Madrid`.
 >   * *Sincronización automática de catálogo estratificado (`paradas.ts` — `4.939` paradas):* Centralizada la estratificación M-30 / Periferia y la exportación TypeScript (`exportar_paradas_worker_ts`) en `src/utils.py`, conectada tanto al sincronizador local (`scripts/sincronizar_desde_cloudflare.py`) como al flujo diario de GitHub Actions (`scripts/archivar_nube_a_hf.py` + `wrangler deploy`) para actualizar el muestreo del Worker ante cualquier cambio SHA-256 en el GTFS oficial.
-
+> * **Desacoplamiento de Auditoría GTFS, Monitor de Salud y Optimización Parquet (`08/12/2026`):**
+>   * *Separación de workflows CI/CD:* Extraída la auditoría diaria del catálogo GTFS y autodespliegue de `paradas.ts` a un flujo independiente (`.github/workflows/auditar_gtfs.yml` + `scripts/auditar_gtfs_nube.py`) con registro explícito de estado (`estado_ultimo_intento`: `'ok'` / `'error'`) en `historial_gtfs_nube.json`, dejando `sincronizar_nube_hf.yml` dedicado exclusivamente al volcado transaccional de Cloudflare D1.
+>   * *Observabilidad centralizada en Streamlit (`app/dashboard.py`):* Implementada función `evaluar_salud_fuentes` que diagnostica en tiempo real las 4 fuentes externas (EMT Realtime, Portal CKAN GTFS, Tráfico Informo y Meteorología), mostrando avisos contextuales en las pestañas 1 y 3, ajuste tipográfico de métricas y caché de 30 min (`ttl=1800`) para metadatos diarios.
+>   * *Compresión ZSTD y compactación `Int32`:* Configurada escritura Parquet con compresión `zstd` (nivel 3) y conversión segura de enteros a 32 bits en `src/utils.py` (`anexar_parquet_deduplicado`), reduciendo el tamaño de almacenamiento en Hugging Face.
 
 ## 📊 Hoja de Trabajo Técnica (Fases 3 a 5)
 - [x] **Cierre de Capa Estructural (`notebooks/09_EDA_maestro.ipynb`):**
@@ -36,6 +39,8 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
   - Diseñado pipeline de compactación GTFS (`scripts/generar_catalogo_dashboard.py`, 5 archivos Parquet que reducen de 113 MB a 846 KB) sincronizado con Hugging Face Hub y desplegado con enlace público permanente en [Streamlit Community Cloud](https://streamlit.app).
 - [x] **Resiliencia de Ingesta Serverless y Evasión WAF (`07/12/2026`):**
   - Blindaje de cuota y control de *timeouts* en `capturarLoteEMT` ante errores `522` de MobilityLabs, conmutación adaptativa `5 min (fetch) / 15 min (Browser Rendering)` para sortear bloqueos `403` de Akamai en el XML de tráfico y actualización del respaldo meteorológico secundario a **MET Norway (`api.met.no`)**.
+- [x] **Desacoplamiento CI/CD, Observabilidad en UI y Almacenamiento ZSTD (`08/12/2026`):**
+  - Creado workflow independiente de auditoría GTFS (`.github/workflows/auditar_gtfs.yml` + `scripts/auditar_gtfs_nube.py`), monitor centralizado de salud de APIs en `app/dashboard.py` y compresión `ZSTD` (nivel 3) con compactación `Int32` en los ficheros Parquet diarios.
 - [ ] **EDAs de Datos Dinámicos y Modelo 1 (*Baseline Estructural GTFS*):**
   - Construir `notebooks/11_EDA_meteorologia.ipynb` (`docs/11_meteorologia_Dict.md`) y `notebooks/12_EDA_llegadas_emt.ipynb` (`docs/12_emt_realtime_Dict.md`).
   - Calcular la variable objetivo (`retraso_real_seg`) cruzando llegadas reales con `maestro_gtfs.parquet` y entrenar el **Modelo 1**, fijando el conjunto de validación (*test set*) y las métricas base (`MAE`, `RMSE`, `R²`).

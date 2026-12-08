@@ -25,7 +25,8 @@ Proyecto_puntualidad_emt/
 ├── .github/
 │   └── workflows/
 │       ├── ci_tests.yml                 # Integración continua automática (ruff + pytest)
-│       └── sincronizar_nube_hf.yml      # Archivado diario Cloudflare D1 -> Hugging Face
+│       ├── sincronizar_nube_hf.yml      # Archivado diario Cloudflare D1 -> Hugging Face
+|       └── auditar_gtfs.yml             # Auditoría Diaria GTFS: Verificación SHA-256, catálogo y Worker
 ├── app/
 │   └── dashboard.py                     # Cuadro de mando interactivo en producción (Streamlit)
 ├── cloudflare_worker/
@@ -67,6 +68,7 @@ Proyecto_puntualidad_emt/
 │   ├── ejecutar_ingesta_realtime.py     # Orquestador continuo multi-fuente en local
 │   ├── sincronizar_desde_cloudflare.py  # Sincronización D1 -> local, auditoría GTFS y cuarentenas
 │   ├── archivar_nube_a_hf.py            # Volcado transaccional D1 -> Hugging Face + snapshots GTFS
+|   ├── auditar_gtfs_nube.py             # Auditoría diaria independiente del GTFS oficial y regeneración de paradas.ts
 │   └── descargar_historico_hf.py        # Descarga incremental desde Hugging Face para modelado
 ├── tests/
 │   └── test_pipeline.py                 # Suite de 28 pruebas unitarias y de integración (pytest)
@@ -83,7 +85,9 @@ El cuadro de mando interactivo desplegado públicamente en [Streamlit Community 
 
 1. **🚌 Tu Parada y Línea (Tiempo Real):** Consulta bajo demanda de llegadas por parada (`/api/parada`, con cupo diario blindado de 150 consultas para no interferir con el recolector científico 24/7), cálculo de tiempo teórico y paradas intermedias hasta destino según GTFS, trazado con paradas de alto contraste, mapa de calor de tráfico a lo largo del corredor vial y semáforo de paradas tensionadas hoy (comparativa de espera real en D1 frente a la frecuencia oficial programada en `frequencies.txt`).
 2. **🚦 Tráfico en Vivo (Madrid):** Visualización sobre OpenStreetMap en escala de grises de los sensores del Ayuntamiento de Madrid (`/api/trafico-live`), selector entre mapa de calor continuo o sensores individuales con escala semafórica y ranking del Top 15 tramos con mayor congestión.
-3. **🛠️ Salud del Sistema y Auditoría GTFS:** Monitor de latido del orquestador serverless en Cloudflare D1 (presupuesto diario del recolector 24/7 vs. consultas web, últimos paquetes de tráfico e instrumental AEMET Retiro) y control de versiones oficiales del catálogo GTFS con trazabilidad SHA-256.
+3. **Salud del Sistema y Auditoría GTFS:**
+   * **Monitor Centralizado de Salud de APIs (`evaluar_salud_fuentes`):** Diagnóstico en tiempo real de las 4 fuentes externas (EMT Realtime, Portal CKAN GTFS, Tráfico Informo y Meteorología) con avisos contextuales en pantalla y caché de 30 minutos (`ttl=1800`) para metadatos diarios.
+   * **Observabilidad Serverless:** Monitor de cuota diaria de peticiones EMT, pulso de ingestión de los *Cron Triggers* en Cloudflare D1 y trazabilidad de versiones del catálogo GTFS con resúmenes criptográficos SHA-256.
 
 ---
 
@@ -178,7 +182,9 @@ pytest
   * **Meteorología Madrid (`*/15 * * * *`):** Observaciones instrumentales reales de la estación **AEMET OpenData (`3195` Madrid-Retiro)** con respaldo automático europeo mediante **MET Norway (`api.met.no`)** sobre Madrid centro.
 * **Sincronización transaccional (`scripts/sincronizar_desde_cloudflare.py`):** Descarga los registros acumulados desde D1, los anexa deduplicados en `data/raw/realtime/*.parquet` y purga únicamente los IDs ya verificados en disco.
 * **Estado actual — Fase de Recolección Longitudinal (`Noviembre 2026 – Enero 2027`):** El proyecto se encuentra en campaña activa de adquisición de datos reales 24/7 —con sincronización diaria automática nube-a-local y auditoría criptográfica SHA-256 diaria sobre las 8 tablas operativas GTFS (`routes`, `stops`, `calendar`, `calendar_dates`, `trips`, `frequencies`, `shapes`, `stop_times`) para reconstruir versiones ante cambios de calendario navideño o anual— antes de ejecutar los EDAs dinámicos (`11` y `12`) y el entrenamiento comparativo de los modelos (`1`, `2` y `3`) sobre una muestra libre de sesgo estacional.
-* **Archivado Autónomo Cloud-to-Cloud (`GitHub Actions` → `Hugging Face`):** Un flujo programado diario (`02:30 UTC`) vuelca y deduplica los lotes acumulados en **Cloudflare D1** hacia el Dataset privado **`HerasDuarte/emt-madrid-realtime-data`** en formato `.parquet` comprimido y purga la base transaccional, permitiendo capturar de forma 100% autónoma durante toda la ventana longitudinal (**Noviembre 2026 – Enero 2027**) sin depender de ningún ordenador encendido.
+- **Archivado Autónomo Cloud-to-Cloud (`sincronizar_nube_hf.yml`):** Cada madrugada, un flujo programado en GitHub Actions ejecuta `scripts/archivar_nube_a_hf.py` para extraer de forma transaccional los registros acumulados en D1, optimizar enteros a `Int32` y anexarlos en **Apache Parquet comprimido con ZSTD (nivel 3)** en Hugging Face Datasets (`HerasDuarte/emt-madrid-realtime-data`). Solo tras confirmar la subida se purgan los registros archivados en D1.
+- **Auditoría Independiente del Catálogo GTFS (`auditar_gtfs.yml`):** Un segundo *workflow* diario ejecuta `scripts/auditar_gtfs_nube.py` para verificar los *hashes* SHA-256 de las 8 tablas operativas frente a `datos.emtmadrid.es`, registrar el estado explícito del último intento (`'ok'` / `'error'`) y, si detecta novedades, actualizar los catálogos de Streamlit, regenerar `cloudflare_worker/src/paradas.ts` y redesplegar el Worker mediante `wrangler`.
+- **Descarga Incremental Local:** El módulo `scripts/descargar_historico_hf.py` sincroniza localmente desde Hugging Face únicamente los archivos `.parquet` que aún no existen en `data/raw/realtime/`.
 
 ---
 
@@ -197,7 +203,7 @@ pytest
 
 * **Transporte Público y Tiempos de Llegada (GTFS y API Realtime):** *Powered by [EMT de Madrid](http://emtmadrid.es)* (Portal de Datos Abiertos MobilityLabs).
 * **Tráfico Urbano:** Datos Abiertos del [Ayuntamiento de Madrid](https://madrid.es) (`informo.madrid.es`).
-* **Meteorología:** Agencia Estatal de Meteorología — AEMET OpenData (Estación `3195` Madrid-Retiro) y [MET Norway](https://met.no).
+| **Meteorología** | AEMET OpenData (`3195` Madrid-Retiro) + Respaldo MET Norway (`api.met.no`) | Horaria (`*/15 * * * *`) | Nota Legal AEMET / CC BY 4.0 |
 
 ---
 
