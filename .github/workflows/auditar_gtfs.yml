@@ -3,7 +3,7 @@ name: Auditoría Diaria Catálogo GTFS y Despliegue Worker
 on:
   schedule:
     # Se ejecuta diariamente a las 05:10 UTC (06:10 CET)
-    - cron: '10 5 * * *'
+    - cron: '23 20 * * *'
   workflow_dispatch:
 
 permissions:
