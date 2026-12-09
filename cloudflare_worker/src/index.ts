@@ -226,7 +226,7 @@ async function capturarTrafico(env: Env, ahoraIso: string): Promise<string> {
 
       // Bloqueamos todo recurso visual o externo para minimizar tiempo de sesión
       await page.setRequestInterception(true);
-      page.on("request", (req) => {
+      page.on("request", (req: any) => {
         const tipo = req.resourceType();
         if (["image", "stylesheet", "font", "media", "other"].includes(tipo)) {
           req.abort();

@@ -42,7 +42,6 @@ from src.config import (
 from src.config import (
     DIR_REALTIME as DIR_REALTIME_LOCAL,
 )
-from src.limpieza import limpiar_stops
 from src.utils import (
     HEADERS_HTTP_PROYECTO,
     ZONA_MADRID,
@@ -218,6 +217,7 @@ def respaldar_snapshot_gtfs_en_hf(api: HfApi, dataset_id: str) -> bool:
                     )
                 )
             if (dir_gtfs_tmp / "stops.txt").exists():
+                from src.limpieza import limpiar_stops
                 df_stops_raw = pd.read_csv(
                     dir_gtfs_tmp / "stops.txt", dtype={"stop_id": str}
                 )
