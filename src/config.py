@@ -59,7 +59,7 @@ CONFIG_TABLAS_REALTIME = {
             "stop_id",
             "line",
             "bus_id",
-            "estimate_arrive",
+            "estimate_arrive_sec",
         ],
     },
     "trafico_xml_raw": {
