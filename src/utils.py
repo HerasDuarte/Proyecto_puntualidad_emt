@@ -631,3 +631,38 @@ def exportar_paradas_worker_ts(
     ruta_destino.write_text("\n".join(lineas), encoding="utf-8")
     logging.info(f"[GTFS] {ruta_destino} actualizado con {len(secuencia)} paradas estratificadas.")
     return len(secuencia)
+
+def detectar_huecos_temporales(
+    df: pd.DataFrame,
+    umbral_min: float,
+    col_ts: str = "timestamp_captura_utc",
+) -> pd.DataFrame:
+    """Detecta saltos entre timestamps únicos consecutivos mayores que `umbral_min`."""
+    if col_ts not in df.columns:
+        raise ValueError(f"La columna '{col_ts}' no existe en el DataFrame.")
+    if umbral_min <= 0:
+        raise ValueError("umbral_min debe ser mayor que 0.")
+
+    columnas = ["inicio_utc", "fin_utc", "duracion_min"]
+    serie = (
+        pd.to_datetime(df[col_ts], utc=True, errors="coerce")
+        .dropna()
+        .drop_duplicates()
+        .sort_values()
+        .reset_index(drop=True)
+    )
+    if len(serie) < 2:
+        return pd.DataFrame(columns=columnas)
+
+    inicio = serie.iloc[:-1].reset_index(drop=True)
+    fin = serie.iloc[1:].reset_index(drop=True)
+    diff_min = (fin - inicio).dt.total_seconds() / 60.0
+    mask = diff_min > umbral_min
+
+    return pd.DataFrame(
+        {
+            "inicio_utc": inicio[mask],
+            "fin_utc": fin[mask],
+            "duracion_min": diff_min[mask].round(2).astype(float),
+        }
+    ).reset_index(drop=True)

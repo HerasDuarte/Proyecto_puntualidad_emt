@@ -948,3 +948,50 @@ def test_logica_negocio_nuevas_features(tmp_path):
     assert len(df_res) == 3
     assert list(df_res["volumen_viajes_bloque"]) == [2, 2, 1]
     assert list(df_res["indice_rotacion_bloque"]) == pytest.approx([0.5, 1.0, 1.0])
+
+
+def test_detectar_huecos_temporales():
+    import pytest
+
+    from src.utils import detectar_huecos_temporales
+
+    df = pd.DataFrame(
+        {
+            "timestamp_captura_utc": [
+                "2026-12-08T10:30:00Z",
+                "2026-12-08T10:00:00Z",
+                "2026-12-08T10:15:00Z",
+                "2026-12-08T10:15:00Z",
+                None,
+            ]
+        }
+    )
+    huecos = detectar_huecos_temporales(df, umbral_min=15)
+    assert list(huecos.columns) == ["inicio_utc", "fin_utc", "duracion_min"]
+    assert len(huecos) == 0
+
+    df_con_hueco = pd.DataFrame(
+        {
+            "timestamp_captura_utc": [
+                "2026-12-08T10:46:00Z",
+                "2026-12-08T10:00:00Z",
+                "2026-12-08T10:15:00Z",
+                "2026-12-08T10:15:00Z",
+            ]
+        }
+    )
+    huecos = detectar_huecos_temporales(df_con_hueco, umbral_min=15)
+    assert len(huecos) == 1
+    assert huecos.loc[0, "inicio_utc"] == pd.Timestamp("2026-12-08T10:15:00Z")
+    assert huecos.loc[0, "fin_utc"] == pd.Timestamp("2026-12-08T10:46:00Z")
+    assert huecos.loc[0, "duracion_min"] == 31.0
+
+    for n in (0, 1):
+        vacio = detectar_huecos_temporales(df_con_hueco.iloc[:n], umbral_min=15)
+        assert vacio.empty
+        assert list(vacio.columns) == ["inicio_utc", "fin_utc", "duracion_min"]
+
+    with pytest.raises(ValueError):
+        detectar_huecos_temporales(pd.DataFrame({"otra": []}), umbral_min=15)
+    with pytest.raises(ValueError):
+        detectar_huecos_temporales(df_con_hueco, umbral_min=0)
