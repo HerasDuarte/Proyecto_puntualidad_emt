@@ -73,7 +73,7 @@ Proyecto_puntualidad_emt/
 │   ├── descargar_historico_hf.py        # Descarga incremental local desde Hugging Face a data/raw/realtime/
 │   └── vigilar_salud_nube.py            # Vigilante de latido D1 con notificaciones de alerta a Telegram
 ├── tests/
-│   └── test_pipeline.py                 # Suite de 28 pruebas unitarias y de integración (pytest)
+│   └── test_pipeline.py                 # Suite de 31 pruebas unitarias y de integración (pytest)
 ├── pyproject.toml                       # Empaquetado PEP 621 y configuración de pytest / ruff
 ├── requirements.txt                     # Dependencias de producción multiplataforma
 ├── requirements-dev.txt                 # Dependencias de testing, cartografía, notebooks y ML
@@ -171,7 +171,7 @@ python -m scripts.descargar_historico_hf
 pytest
 ```
 
-*(Lanza la suite completa de 28 pruebas unitarias y de integración definida en `tests/test_pipeline.py` aplicando la configuración estándar de `pyproject.toml`).*
+*(Lanza la suite completa de 31 pruebas unitarias y de integración definida en `tests/test_pipeline.py` aplicando la configuración estándar de `pyproject.toml`).*
 
 ---
 
