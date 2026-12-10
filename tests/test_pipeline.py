@@ -995,3 +995,87 @@ def test_detectar_huecos_temporales():
         detectar_huecos_temporales(pd.DataFrame({"otra": []}), umbral_min=15)
     with pytest.raises(ValueError):
         detectar_huecos_temporales(df_con_hueco, umbral_min=0)
+
+def test_limpiar_trafico_realtime():
+    import polars as pl
+
+    from src.limpieza import limpiar_trafico_realtime
+
+    df_raw = pl.DataFrame(
+        {
+            "timestamp_trafico": ["2026-12-10 08:30:00", None, "2026-12-10 08:30:00", "2026-12-10 08:30:00"],
+            "timestamp_captura_utc": [
+                "2026-12-10T07:30:00Z",
+                "2026-12-01T07:30:00Z",
+                "2026-12-10T07:30:00Z",
+                "2026-12-10T07:30:00Z",
+            ],
+            "idelem": [" s101 ", "s101", "s101", "s202"],
+            "descripcion": ["Paseo Castellana", "Paseo Castellana", "Paseo Castellana", "M-30 Sur"],
+            "intensidad": [1200.0, -1.0, 1200.0, 64000.0],
+            "ocupacion": [25.0, -1.0, 25.0, 85.0],
+            "carga": [60.0, 145.0, 60.0, 90.0],
+            "nivel_servicio": [2.0, None, 2.0, 3.0],
+            "velocidad_trafico": [None, None, None, 15.0],
+            "lat": [40.435, None, 40.435, 40.395],
+            "lon": [-3.688, None, -3.688, -3.675],
+        }
+    )
+
+    limpio = limpiar_trafico_realtime(df_raw)
+    assert limpio.height == 3  # Deduplica (2026-12-10T07:30:00Z, S101)
+    assert "velocidad_trafico" not in limpio.columns
+
+    # Propagación de coordenadas para S101 en la fila sin lat/lon original
+    fila_prop = limpio.filter(pl.col("timestamp_captura_utc") == "2026-12-01T07:30:00Z").to_dicts()[0]
+    assert fila_prop["idelem"] == "S101"
+    assert abs(fila_prop["lat"] - 40.435) < 1e-4
+    assert fila_prop["intensidad"] is None  # -1 anulado
+    assert fila_prop["ocupacion"] is None  # -1 anulado
+    assert fila_prop["carga"] == 100.0  # 145 acotado a 100
+
+    # Rebote electrónico > 15.000 anulado en S202
+    fila_s202 = limpio.filter(pl.col("idelem") == "S202").to_dicts()[0]
+    assert fila_s202["intensidad"] is None
+
+    # Comprobar que existen los 5 predictores sintéticos
+    for col in [
+        "trafico_indice_friccion",
+        "trafico_ratio_carga_intensidad",
+        "trafico_regimen",
+        "hora_decimal_madrid",
+        "es_fin_de_semana",
+    ]:
+        assert col in limpio.columns
+
+
+def test_calcular_entorno_idw_paradas():
+    from src.limpieza import calcular_entorno_idw_paradas
+
+    df_paradas = pd.DataFrame(
+        {
+            "stop_id": ["P1", "P2"],
+            "stop_lat": [40.4200, 40.5500],
+            "stop_lon": [-3.7000, -3.8500],
+        }
+    )
+    df_sensores = pd.DataFrame(
+        {
+            "idelem": ["S1", "S2"],
+            "lat": [40.4205, 40.4220],
+            "lon": [-3.7002, -3.7010],
+            "carga": [80.0, 20.0],
+            "ocupacion": [40.0, 10.0],
+            "intensidad": [1000.0, 500.0],
+            "trafico_indice_friccion": [3.2, 0.2],
+            "nivel_servicio": [2, 0] ,
+        }
+    )
+
+    res = calcular_entorno_idw_paradas(df_paradas, df_sensores, radio_m=500.0)
+    assert res.loc[0, "trafico_n_sensores_radio"] == 2
+    assert res.loc[0, "trafico_carga_entorno"] > 50.0  # Más peso al sensor S1 (más cercano)
+    assert res.loc[0, "trafico_nivel_servicio_max"] == 2
+    assert res.loc[0, "trafico_presion_entorno"] > 0.0
+    assert res.loc[1, "trafico_n_sensores_radio"] == 0
+    assert pd.isna(res.loc[1, "trafico_carga_entorno"])

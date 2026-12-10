@@ -899,3 +899,229 @@ def limpiar_stop_times(output_dir=None):
     print(f"   -> Esquema unificado persistido: {list(df_stop_times_limpio.columns)}")
 
     return df_stop_times_limpio
+
+def limpiar_trafico_realtime(
+    datos: pl.LazyFrame | pl.DataFrame,
+    descartar_velocidad: bool = True,
+) -> pl.DataFrame:
+    """
+    Sanea y enriquece los boletines longitudinales de sensores de tráfico urbano:
+    - Deduplica colisiones de clave primaria compuesta (timestamp_captura_utc, idelem).
+    - Normaliza cadenas y propaga coordenadas geográficas (lat, lon) por idelem.
+    - Anula códigos centinela (-1) y rebotes electrónicos (> 15.000 veh/h).
+    - Acota porcentajes de ocupación y carga al dominio físico [0.0, 100.0].
+    - Inyecta los 5 predictores sintéticos temporales y de régimen operativo.
+    """
+    lf = datos.lazy() if isinstance(datos, pl.DataFrame) else datos
+
+    lf = (
+        lf.with_columns(
+            [
+                pl.col("idelem").cast(pl.String).str.strip_chars().str.to_uppercase(),
+                pl.col("descripcion").cast(pl.String).str.strip_chars(),
+                pl.col("intensidad").cast(pl.Float32),
+                pl.col("ocupacion").cast(pl.Float32),
+                pl.col("carga").cast(pl.Float32),
+                pl.col("nivel_servicio").cast(pl.Float32),
+                pl.col("lat").cast(pl.Float32),
+                pl.col("lon").cast(pl.Float32),
+            ]
+        )
+        .unique(subset=["timestamp_captura_utc", "idelem"], keep="first")
+    )
+
+    if descartar_velocidad:
+        esquema_actual = lf.collect_schema().names()
+        if "velocidad_trafico" in esquema_actual:
+            lf = lf.drop("velocidad_trafico")
+
+    df = lf.collect()
+
+    # Propagar coordenadas (lat, lon) por sensor idelem desde lecturas geolocalizadas válidas
+    catalogo_coords = (
+        df.filter(
+            pl.col("lat").is_between(40.30, 40.65)
+            & pl.col("lon").is_between(-3.90, -3.50)
+        )
+        .group_by("idelem")
+        .agg(
+            [
+                pl.col("lat").last().alias("_lat_ref"),
+                pl.col("lon").last().alias("_lon_ref"),
+            ]
+        )
+    )
+
+    df = (
+        df.join(catalogo_coords, on="idelem", how="left")
+        .with_columns(
+            [
+                pl.when(pl.col("lat").is_between(40.30, 40.65))
+                .then(pl.col("lat"))
+                .otherwise(pl.col("_lat_ref"))
+                .cast(pl.Float32)
+                .alias("lat"),
+                pl.when(pl.col("lon").is_between(-3.90, -3.50))
+                .then(pl.col("lon"))
+                .otherwise(pl.col("_lon_ref"))
+                .cast(pl.Float32)
+                .alias("lon"),
+            ]
+        )
+        .drop(["_lat_ref", "_lon_ref"])
+    )
+
+    # Saneamiento físico e inyección de los 5 predictores sintéticos endógenos
+    df = (
+        df.with_columns(
+            [
+                pl.when((pl.col("intensidad") < 0.0) | (pl.col("intensidad") > 15000.0))
+                .then(None)
+                .otherwise(pl.col("intensidad"))
+                .cast(pl.Float32)
+                .alias("intensidad"),
+                pl.when(pl.col("ocupacion") < 0.0)
+                .then(None)
+                .otherwise(pl.col("ocupacion").clip(0.0, 100.0))
+                .cast(pl.Float32)
+                .alias("ocupacion"),
+                pl.when(pl.col("carga") < 0.0)
+                .then(None)
+                .otherwise(pl.col("carga").clip(0.0, 100.0))
+                .cast(pl.Float32)
+                .alias("carga"),
+            ]
+        )
+        .with_columns(
+            [
+                (
+                    (pl.col("ocupacion") * pl.col("carga"))
+                    / pl.max_horizontal(pl.col("intensidad"), pl.lit(1.0))
+                )
+                .cast(pl.Float32)
+                .alias("trafico_indice_friccion"),
+                (pl.col("carga") / pl.max_horizontal(pl.col("intensidad"), pl.lit(1.0)))
+                .cast(pl.Float32)
+                .alias("trafico_ratio_carga_intensidad"),
+                pl.when(pl.col("carga").is_null() | pl.col("ocupacion").is_null())
+                .then(None)
+                .when((pl.col("carga") < 20.0) & (pl.col("ocupacion") < 10.0))
+                .then(pl.lit("Libre"))
+                .when(
+                    (pl.col("carga") >= 65.0)
+                    & (pl.col("ocupacion") >= 45.0)
+                    & (pl.col("intensidad") < 400.0)
+                )
+                .then(pl.lit("Colapso_Estatico"))
+                .when(pl.col("carga") >= 50.0)
+                .then(pl.lit("Saturado_Con_Movimiento"))
+                .otherwise(pl.lit("Fluido"))
+                .alias("trafico_regimen"),
+                pl.col("timestamp_captura_utc")
+                .str.to_datetime(time_zone="UTC")
+                .dt.convert_time_zone("Europe/Madrid")
+                .alias("_ts_madrid"),
+            ]
+        )
+        .with_columns(
+            [
+                (
+                    pl.col("_ts_madrid").dt.hour().cast(pl.Float32)
+                    + pl.col("_ts_madrid").dt.minute().cast(pl.Float32) / 60.0
+                ).alias("hora_decimal_madrid"),
+                (pl.col("_ts_madrid").dt.weekday() >= 6).alias("es_fin_de_semana"),
+            ]
+        )
+        .drop("_ts_madrid")
+    )
+
+    return df
+
+
+def calcular_entorno_idw_paradas(
+    df_paradas: pd.DataFrame,
+    df_sensores_estado: pd.DataFrame,
+    radio_m: float = 500.0,
+) -> pd.DataFrame:
+    """
+    Proyecta los 8 predictores espaciales IDW de entorno vial sobre el catálogo de paradas EMT
+    mediante vecindad geodésica (cKDTree) en un radio operativo `radio_m`.
+    """
+    from scipy.spatial import cKDTree
+
+    resultado = df_paradas.copy()
+    n_paradas = len(resultado)
+
+    n_sensores = np.zeros(n_paradas, dtype=np.int16)
+    dist_cercano = np.full(n_paradas, np.nan, dtype=np.float32)
+    carga_ent = np.full(n_paradas, np.nan, dtype=np.float32)
+    ocup_ent = np.full(n_paradas, np.nan, dtype=np.float32)
+    int_ent = np.full(n_paradas, np.nan, dtype=np.float32)
+    fric_ent = np.full(n_paradas, np.nan, dtype=np.float32)
+    ns_max = np.full(n_paradas, -1, dtype=np.int8)
+
+    sensores_validos = df_sensores_estado.dropna(subset=["lat", "lon"]).reset_index(drop=True)
+    if not sensores_validos.empty and n_paradas > 0:
+        lat_ref_rad = np.deg2rad(40.4168)
+        m_por_deg_lat = 111_132.0
+        m_por_deg_lon = 111_320.0 * np.cos(lat_ref_rad)
+
+        coords_s = np.column_stack(
+            [
+                sensores_validos["lat"].to_numpy(dtype=np.float64) * m_por_deg_lat,
+                sensores_validos["lon"].to_numpy(dtype=np.float64) * m_por_deg_lon,
+            ]
+        )
+        coords_p = np.column_stack(
+            [
+                resultado["stop_lat"].to_numpy(dtype=np.float64) * m_por_deg_lat,
+                resultado["stop_lon"].to_numpy(dtype=np.float64) * m_por_deg_lon,
+            ]
+        )
+
+        arbol = cKDTree(coords_s)
+        d_min, _ = arbol.query(coords_p, k=1)
+        dist_cercano = d_min.astype(np.float32)
+        vecinos = arbol.query_ball_point(coords_p, r=radio_m)
+
+        arr_c = sensores_validos["carga"].to_numpy(dtype=np.float64)
+        arr_o = sensores_validos["ocupacion"].to_numpy(dtype=np.float64)
+        arr_i = sensores_validos["intensidad"].to_numpy(dtype=np.float64)
+        arr_f = sensores_validos["trafico_indice_friccion"].to_numpy(dtype=np.float64)
+        arr_ns = (
+            sensores_validos["nivel_servicio"].fillna(0).to_numpy(dtype=np.int8)
+            if "nivel_servicio" in sensores_validos.columns
+            else np.zeros(len(sensores_validos), dtype=np.int8)
+        )
+
+        for i, idxs in enumerate(vecinos):
+            n_sensores[i] = len(idxs)
+            if not idxs:
+                continue
+            idx_arr = np.asarray(idxs, dtype=np.int32)
+            d = np.linalg.norm(coords_s[idx_arr] - coords_p[i], axis=1)
+            w = 1.0 / np.maximum(d, 10.0) ** 2
+
+            val_c = arr_c[idx_arr]
+            mask_c = ~np.isnan(val_c)
+            if mask_c.any():
+                w_c = w[mask_c] / w[mask_c].sum()
+                carga_ent[i] = float(np.sum(val_c[mask_c] * w_c))
+                ocup_ent[i] = float(np.nanmean(arr_o[idx_arr]))
+                int_ent[i] = float(np.nanmean(arr_i[idx_arr]))
+                fric_ent[i] = float(np.nanmean(arr_f[idx_arr]))
+            ns_max[i] = int(np.max(arr_ns[idx_arr]))
+
+    resultado["trafico_n_sensores_radio"] = n_sensores
+    resultado["trafico_dist_sensor_cercano_m"] = dist_cercano
+    resultado["trafico_carga_entorno"] = carga_ent
+    resultado["trafico_ocupacion_entorno"] = ocup_ent
+    resultado["trafico_intensidad_entorno"] = int_ent
+    resultado["trafico_friccion_entorno"] = fric_ent
+    resultado["trafico_nivel_servicio_max"] = ns_max
+    resultado["trafico_presion_entorno"] = (
+        resultado["trafico_carga_entorno"]
+        * (1.0 + np.log1p(np.maximum(resultado["trafico_friccion_entorno"], 0.0)))
+    ).astype(np.float32)
+
+    return resultado
