@@ -30,5 +30,7 @@ jobs:
           SYNC_SECRET_TOKEN: ${{ secrets.SYNC_SECRET_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_ID: HerasDuarte/emt-madrid-realtime-data
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python scripts/archivar_nube_a_hf.py

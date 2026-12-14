@@ -1079,3 +1079,31 @@ def test_calcular_entorno_idw_paradas():
     assert res.loc[0, "trafico_presion_entorno"] > 0.0
     assert res.loc[1, "trafico_n_sensores_radio"] == 0
     assert pd.isna(res.loc[1, "trafico_carga_entorno"])
+
+
+def test_enviar_notificacion_telegram(monkeypatch):
+    from src.utils import enviar_notificacion_telegram
+
+    # Sin credenciales devuelve False sin realizar peticiones
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    assert enviar_notificacion_telegram("Prueba") is False
+
+    # Con credenciales realiza POST al endpoint oficial de Telegram
+    llamadas = []
+
+    class RespDummy:
+        def raise_for_status(self):
+            return None
+
+    def fake_post(url, json, timeout):
+        llamadas.append((url, json, timeout))
+        return RespDummy()
+
+    monkeypatch.setattr("src.utils.requests.post", fake_post)
+    ok = enviar_notificacion_telegram("Mensaje OK", bot_token="123:ABC", chat_id="999")
+    assert ok is True
+    assert len(llamadas) == 1
+    assert llamadas[0][0].endswith("/bot123:ABC/sendMessage")
+    assert llamadas[0][1]["chat_id"] == "999"
+    assert llamadas[0][1]["text"] == "Mensaje OK"

@@ -48,6 +48,7 @@ from src.utils import (
     auditar_cuarentenas_gtfs_zip,
     comparar_zips_gtfs,
     ejecutar_con_reintentos,
+    enviar_notificacion_telegram,
     exportar_paradas_worker_ts,
     extraer_contexto_madrid,
     validar_esquema_realtime,
@@ -509,9 +510,24 @@ def ejecutar_archivado_nube() -> None:
 
     sincronizar_locales_previos_a_hf(api, dataset_id)
 
+    conteos: dict[str, int] = {}
     for tabla in ("emt_llegadas", "trafico_xml_raw", "meteo_madrid"):
         n = archivar_tabla_d1_a_hf(api, dataset_id, base_url, sync_token, tabla)
+        conteos[tabla] = n
         logging.info(f"Resumen [{tabla}]: {n} registros archivados en Hugging Face.")
+
+    ahora_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    resumen_tg = (
+        "📦 *Parte Diario de Archivado — Proyecto Puntualidad EMT Madrid*\n"
+        f"• 🚌 *EMT MobilityLabs:* `{conteos.get('emt_llegadas', 0):,}` filas consolidadas\n"
+        f"• 🚦 *Tráfico Madrid:* `{conteos.get('trafico_xml_raw', 0):,}` boletines XML procesados\n"
+        f"• 🌦️ *Meteorología:* `{conteos.get('meteo_madrid', 0):,}` lecturas consolidadas\n"
+        f"🕒 _Cierre transaccional:_ `{ahora_utc}`"
+    )
+    try:
+        enviar_notificacion_telegram(resumen_tg)
+    except Exception as exc:
+        logging.warning("[TELEGRAM] No se pudo enviar el parte diario (%s).", exc)
 
 if __name__ == "__main__":
     ejecutar_archivado_nube()

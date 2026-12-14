@@ -666,3 +666,27 @@ def detectar_huecos_temporales(
             "duracion_min": diff_min[mask].round(2).astype(float),
         }
     ).reset_index(drop=True)
+
+
+def enviar_notificacion_telegram(
+    mensaje: str,
+    bot_token: str | None = None,
+    chat_id: str | None = None,
+) -> bool:
+    """Envía una notificación en Markdown vía Telegram Bot API si existen credenciales."""
+    token = (bot_token if bot_token is not None else os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+    destino = (chat_id if chat_id is not None else os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+    if not token or not destino:
+        logging.debug("[TELEGRAM] Credenciales no configuradas; notificación omitida.")
+        return False
+
+    dominio = "api.telegram.org"
+    url = f"https://{dominio}/bot{token}/sendMessage"
+    payload = {
+        "chat_id": destino,
+        "text": mensaje,
+        "parse_mode": "Markdown",
+    }
+    resp = requests.post(url, json=payload, timeout=15)
+    resp.raise_for_status()
+    return True
