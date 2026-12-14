@@ -690,3 +690,92 @@ def enviar_notificacion_telegram(
     resp = requests.post(url, json=payload, timeout=15)
     resp.raise_for_status()
     return True
+
+
+def calcular_entorno_idw_paradas(
+    df_paradas: pd.DataFrame,
+    df_sensores_estado: pd.DataFrame,
+    radio_m: float = 500.0,
+) -> pd.DataFrame:
+    """
+    Proyecta los 8 predictores espaciales IDW de entorno vial sobre el catálogo de paradas EMT
+    mediante vecindad geodésica (cKDTree) en un radio operativo `radio_m`.
+    """
+    from scipy.spatial import cKDTree
+
+    resultado = df_paradas.copy()
+    n_paradas = len(resultado)
+
+    n_sensores = np.zeros(n_paradas, dtype=np.int16)
+    dist_cercano = np.full(n_paradas, np.nan, dtype=np.float32)
+    carga_ent = np.full(n_paradas, np.nan, dtype=np.float32)
+    ocup_ent = np.full(n_paradas, np.nan, dtype=np.float32)
+    int_ent = np.full(n_paradas, np.nan, dtype=np.float32)
+    fric_ent = np.full(n_paradas, np.nan, dtype=np.float32)
+    ns_max = np.full(n_paradas, -1, dtype=np.int8)
+
+    sensores_validos = df_sensores_estado.dropna(subset=["lat", "lon"]).reset_index(drop=True)
+    if not sensores_validos.empty and n_paradas > 0:
+        lat_ref_rad = np.deg2rad(40.4168)
+        m_por_deg_lat = 111_132.0
+        m_por_deg_lon = 111_320.0 * np.cos(lat_ref_rad)
+
+        coords_s = np.column_stack(
+            [
+                sensores_validos["lat"].to_numpy(dtype=np.float64) * m_por_deg_lat,
+                sensores_validos["lon"].to_numpy(dtype=np.float64) * m_por_deg_lon,
+            ]
+        )
+        coords_p = np.column_stack(
+            [
+                resultado["stop_lat"].to_numpy(dtype=np.float64) * m_por_deg_lat,
+                resultado["stop_lon"].to_numpy(dtype=np.float64) * m_por_deg_lon,
+            ]
+        )
+
+        arbol = cKDTree(coords_s)
+        d_min, _ = arbol.query(coords_p, k=1)
+        dist_cercano = d_min.astype(np.float32)
+        vecinos = arbol.query_ball_point(coords_p, r=radio_m)
+
+        arr_c = sensores_validos["carga"].to_numpy(dtype=np.float64)
+        arr_o = sensores_validos["ocupacion"].to_numpy(dtype=np.float64)
+        arr_i = sensores_validos["intensidad"].to_numpy(dtype=np.float64)
+        arr_f = sensores_validos["trafico_indice_friccion"].to_numpy(dtype=np.float64)
+        arr_ns = (
+            sensores_validos["nivel_servicio"].fillna(0).to_numpy(dtype=np.int8)
+            if "nivel_servicio" in sensores_validos.columns
+            else np.zeros(len(sensores_validos), dtype=np.int8)
+        )
+
+        for i, idxs in enumerate(vecinos):
+            n_sensores[i] = len(idxs)
+            if not idxs:
+                continue
+            idx_arr = np.asarray(idxs, dtype=np.int32)
+            d = np.linalg.norm(coords_s[idx_arr] - coords_p[i], axis=1)
+            w = 1.0 / np.maximum(d, 10.0) ** 2
+
+            val_c = arr_c[idx_arr]
+            mask_c = ~np.isnan(val_c)
+            if mask_c.any():
+                w_c = w[mask_c] / w[mask_c].sum()
+                carga_ent[i] = float(np.sum(val_c[mask_c] * w_c))
+                ocup_ent[i] = float(np.nanmean(arr_o[idx_arr]))
+                int_ent[i] = float(np.nanmean(arr_i[idx_arr]))
+                fric_ent[i] = float(np.nanmean(arr_f[idx_arr]))
+            ns_max[i] = int(np.max(arr_ns[idx_arr]))
+
+    resultado["trafico_n_sensores_radio"] = n_sensores
+    resultado["trafico_dist_sensor_cercano_m"] = dist_cercano
+    resultado["trafico_carga_entorno"] = carga_ent
+    resultado["trafico_ocupacion_entorno"] = ocup_ent
+    resultado["trafico_intensidad_entorno"] = int_ent
+    resultado["trafico_friccion_entorno"] = fric_ent
+    resultado["trafico_nivel_servicio_max"] = ns_max
+    resultado["trafico_presion_entorno"] = (
+        resultado["trafico_carga_entorno"]
+        * (1.0 + np.log1p(np.maximum(resultado["trafico_friccion_entorno"], 0.0)))
+    ).astype(np.float32)
+
+    return resultado

@@ -1050,7 +1050,7 @@ def test_limpiar_trafico_realtime():
 
 
 def test_calcular_entorno_idw_paradas():
-    from src.limpieza import calcular_entorno_idw_paradas
+    from src.utils import calcular_entorno_idw_paradas
 
     df_paradas = pd.DataFrame(
         {
@@ -1107,3 +1107,57 @@ def test_enviar_notificacion_telegram(monkeypatch):
     assert llamadas[0][0].endswith("/bot123:ABC/sendMessage")
     assert llamadas[0][1]["chat_id"] == "999"
     assert llamadas[0][1]["text"] == "Mensaje OK"
+
+
+def test_limpiar_meteorologia_realtime():
+    import polars as pl
+
+    from src.limpieza import limpiar_meteorologia_realtime
+
+    df_raw = pl.DataFrame(
+        {
+            "timestamp_captura_utc": [
+                "2026-12-10T08:00:00Z",
+                "2026-12-10T08:15:00Z",
+                "2026-12-10T08:15:00Z",  # duplicado UTC (se conserva keep='last')
+            ],
+            "timestamp_meteo_local": [
+                "2026-12-10 09:00:00",
+                "2026-12-10 09:15:00",
+                "2026-12-10 09:15:00",
+            ],
+            "temperatura_c": [4.0, 95.0, 3.5],  # 95.0 fuera de dominio -> None
+            "sensacion_termica_c": [2.0, 1.5, 1.0],
+            "humedad_relativa_pct": [-5.0, 110.0, 108.0],  # -5 -> None, 108 -> 100.0
+            "es_de_dia": [1,1,1],
+            "precipitacion_mm": [0.0, 0.8, 1.2],
+            "lluvia_mm": [0.0, 0.8, 1.2],
+            "nevadas_cm": [0.0, 0.0, 0.0],
+            "visibilidad_m": [10000.0, 3000.0, 2500.0],
+            "codigo_tiempo_wmo": [3,61,63],
+            "velocidad_viento_kmh": [10.0, 25.0, 22.0],
+            "rachas_viento_kmh": [18.0, 40.0, 38.0],
+        }
+    )
+
+    limpio = limpiar_meteorologia_realtime(df_raw)
+    assert limpio.height == 2
+    assert "codigo_tiempo_wmo" not in limpio.columns
+    assert "viento_velocidad_kmh" in limpio.columns
+
+    filas = limpio.to_dicts()
+    # Primera fila (08:00 UTC -> 09:00 Madrid, seco, frío intenso < 5°C)
+    assert filas[0]["humedad_relativa_pct"] is None
+    assert filas[0]["meteo_regimen_lluvia"] == "Seco"
+    assert filas[0]["meteo_regimen_termico"] == "Frio_Intenso"
+    assert filas[0]["meteo_calzada_mojada"] == 0
+
+    # Segunda fila deduplicada (08:15 UTC ->keep='last' con temperatura 3.5°C, lluvia moderada 1.2 mm, baja visibilidad)
+    assert abs(filas[1]["temperatura_c"] - 3.5) < 1e-4
+    assert filas[1]["humedad_relativa_pct"] == 100.0
+    assert filas[1]["meteo_regimen_lluvia"] == "Lluvia_Moderada"
+    assert filas[1]["meteo_calzada_mojada"] == 1
+    assert filas[1]["meteo_baja_visibilidad"] == 1
+    assert filas[1]["meteo_alerta_viento"] == 1
+    assert filas[1]["meteo_indice_adversidad"] > 0.0
+

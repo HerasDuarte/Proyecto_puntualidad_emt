@@ -1038,90 +1038,221 @@ def limpiar_trafico_realtime(
     return df
 
 
-def calcular_entorno_idw_paradas(
-    df_paradas: pd.DataFrame,
-    df_sensores_estado: pd.DataFrame,
-    radio_m: float = 500.0,
-) -> pd.DataFrame:
+def limpiar_meteorologia_realtime(
+    datos: pl.LazyFrame | pl.DataFrame,
+    descartar_wmo: bool = True,
+) -> pl.DataFrame:
     """
-    Proyecta los 8 predictores espaciales IDW de entorno vial sobre el catálogo de paradas EMT
-    mediante vecindad geodésica (cKDTree) en un radio operativo `radio_m`.
+    Sanea y enriquece los boletines longitudinales meteorológicos de Madrid (Retiro 3195):
+    - Concilia posibles alias nominales entre la captura local inicial y Cloudflare D1.
+    - Deduplica colisiones de clave primaria temporal (timestamp_captura_utc).
+    - Aplica saneamiento físico determinista sobre temperatura, humedad, precipitación,
+      visibilidad y viento sin imputación sintética sobre nulos estructurales de respaldo.
+    - Inyecta los 11 predictores sintéticos temporales, de persistencia hídrica y adversidad vial.
     """
-    from scipy.spatial import cKDTree
+    lf = datos.lazy() if isinstance(datos, pl.DataFrame) else datos
+    columnas_disponibles = lf.collect_schema().names()
 
-    resultado = df_paradas.copy()
-    n_paradas = len(resultado)
+    # 1. Conciliar alias históricos si coexisten particiones iniciales y de producción
+    exprs_alias = []
+    if "timestamp_api_madrid" in columnas_disponibles and "timestamp_meteo_local" in columnas_disponibles:
+        exprs_alias.append(
+            pl.coalesce(["timestamp_api_madrid", "timestamp_meteo_local"]).alias("timestamp_api_madrid")
+        )
+    elif "timestamp_meteo_local" in columnas_disponibles:
+        exprs_alias.append(pl.col("timestamp_meteo_local").alias("timestamp_api_madrid"))
 
-    n_sensores = np.zeros(n_paradas, dtype=np.int16)
-    dist_cercano = np.full(n_paradas, np.nan, dtype=np.float32)
-    carga_ent = np.full(n_paradas, np.nan, dtype=np.float32)
-    ocup_ent = np.full(n_paradas, np.nan, dtype=np.float32)
-    int_ent = np.full(n_paradas, np.nan, dtype=np.float32)
-    fric_ent = np.full(n_paradas, np.nan, dtype=np.float32)
-    ns_max = np.full(n_paradas, -1, dtype=np.int8)
+    if "viento_velocidad_kmh" in columnas_disponibles and "velocidad_viento_kmh" in columnas_disponibles:
+        exprs_alias.append(
+            pl.coalesce(["viento_velocidad_kmh", "velocidad_viento_kmh"]).alias("viento_velocidad_kmh")
+        )
+    elif "velocidad_viento_kmh" in columnas_disponibles:
+        exprs_alias.append(pl.col("velocidad_viento_kmh").alias("viento_velocidad_kmh"))
 
-    sensores_validos = df_sensores_estado.dropna(subset=["lat", "lon"]).reset_index(drop=True)
-    if not sensores_validos.empty and n_paradas > 0:
-        lat_ref_rad = np.deg2rad(40.4168)
-        m_por_deg_lat = 111_132.0
-        m_por_deg_lon = 111_320.0 * np.cos(lat_ref_rad)
+    if "viento_rachas_kmh" in columnas_disponibles and "rachas_viento_kmh" in columnas_disponibles:
+        exprs_alias.append(
+            pl.coalesce(["viento_rachas_kmh", "rachas_viento_kmh"]).alias("viento_rachas_kmh")
+        )
+    elif "rachas_viento_kmh" in columnas_disponibles:
+        exprs_alias.append(pl.col("rachas_viento_kmh").alias("viento_rachas_kmh"))
 
-        coords_s = np.column_stack(
+    if exprs_alias:
+        lf = lf.with_columns(exprs_alias)
+
+    # 2. Compactación defensiva de tipos (solo sobre columnas presentes) y deduplicación UTC
+    cols_actuales = lf.collect_schema().names()
+    cols_float32 = [
+        c
+        for c in (
+            "temperatura_c",
+            "sensacion_termica_c",
+            "humedad_relativa_pct",
+            "precipitacion_mm",
+            "lluvia_mm",
+            "nevadas_cm",
+            "visibilidad_m",
+            "viento_velocidad_kmh",
+            "viento_rachas_kmh",
+        )
+        if c in cols_actuales
+    ]
+
+    exprs_cast = [
+        pl.col("timestamp_captura_utc").cast(pl.String).str.strip_chars(),
+        *[pl.col(c).cast(pl.Float32) for c in cols_float32],
+    ]
+    if "es_de_dia" in cols_actuales:
+        exprs_cast.append(pl.col("es_de_dia").cast(pl.Int8))
+
+    lf = (
+        lf.with_columns(exprs_cast)
+        .unique(subset=["timestamp_captura_utc"], keep="last")
+        .sort("timestamp_captura_utc")
+    )
+
+    if descartar_wmo:
+        if "codigo_tiempo_wmo" in cols_actuales:
+            lf = lf.drop("codigo_tiempo_wmo")
+    elif "codigo_tiempo_wmo" in cols_actuales:
+        lf = lf.with_columns(
+            pl.when(pl.col("codigo_tiempo_wmo").is_between(0, 99))
+            .then(pl.col("codigo_tiempo_wmo").cast(pl.Int16))
+            .otherwise(None)
+            .alias("codigo_tiempo_wmo")
+        )
+
+    # 3. Saneamiento físico determinista + Feature Engineering temporal y compuesto
+    df = (
+        lf.collect()
+        .with_columns(
             [
-                sensores_validos["lat"].to_numpy(dtype=np.float64) * m_por_deg_lat,
-                sensores_validos["lon"].to_numpy(dtype=np.float64) * m_por_deg_lon,
+                pl.when(pl.col("temperatura_c").is_between(-25.0, 55.0))
+                .then(pl.col("temperatura_c"))
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("temperatura_c"),
+                pl.when(pl.col("sensacion_termica_c").is_between(-35.0, 60.0))
+                .then(pl.col("sensacion_termica_c"))
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("sensacion_termica_c"),
+                pl.when(pl.col("humedad_relativa_pct") < 0.0)
+                .then(None)
+                .otherwise(pl.col("humedad_relativa_pct").clip(0.0, 100.0))
+                .cast(pl.Float32)
+                .alias("humedad_relativa_pct"),
+                pl.when(pl.col("precipitacion_mm") >= 0.0)
+                .then(pl.col("precipitacion_mm"))
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("precipitacion_mm"),
+                pl.when(pl.col("lluvia_mm") >= 0.0)
+                .then(pl.col("lluvia_mm"))
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("lluvia_mm"),
+                pl.when(pl.col("nevadas_cm") >= 0.0)
+                .then(pl.col("nevadas_cm"))
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("nevadas_cm"),
+                pl.when(pl.col("visibilidad_m") >= 0.0)
+                .then(pl.col("visibilidad_m"))
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("visibilidad_m"),
+                pl.when(pl.col("viento_velocidad_kmh").is_between(0.0, 250.0))
+                .then(pl.col("viento_velocidad_kmh"))
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("viento_velocidad_kmh"),
+                pl.when(pl.col("viento_rachas_kmh").is_between(0.0, 300.0))
+                .then(pl.col("viento_rachas_kmh"))
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("viento_rachas_kmh"),
+                pl.col("timestamp_captura_utc")
+                .str.replace(r"Z$", "+00:00")
+                .str.to_datetime(time_unit="us", time_zone="UTC")
+                .alias("_dt_utc"),
             ]
         )
-        coords_p = np.column_stack(
+        .sort("_dt_utc")
+        .with_columns(
+            pl.col("_dt_utc").dt.convert_time_zone("Europe/Madrid").alias("_dt_madrid")
+        )
+        .with_columns(
             [
-                resultado["stop_lat"].to_numpy(dtype=np.float64) * m_por_deg_lat,
-                resultado["stop_lon"].to_numpy(dtype=np.float64) * m_por_deg_lon,
+                (
+                    pl.col("_dt_madrid").dt.hour().cast(pl.Float32)
+                    + pl.col("_dt_madrid").dt.minute().cast(pl.Float32) / 60.0
+                ).alias("hora_decimal_madrid"),
+                (pl.col("_dt_madrid").dt.weekday() >= 6).alias("es_fin_de_semana"),
+                (pl.col("precipitacion_mm") > 0.0).cast(pl.Int8).alias("meteo_es_lluvia"),
+                pl.when(pl.col("precipitacion_mm").is_null())
+                .then(None)
+                .when(pl.col("precipitacion_mm") <= 0.0)
+                .then(pl.lit("Seco"))
+                .when(pl.col("precipitacion_mm") < 0.5)
+                .then(pl.lit("Llovizna_Debil"))
+                .when(pl.col("precipitacion_mm") < 2.0)
+                .then(pl.lit("Lluvia_Moderada"))
+                .otherwise(pl.lit("Lluvia_Intensa"))
+                .alias("meteo_regimen_lluvia"),
+                pl.col("precipitacion_mm")
+                .cast(pl.Float64)
+                .rolling_sum(window_size=4, min_samples=1)
+                .round(3)
+                .cast(pl.Float32)
+                .alias("meteo_precip_acum_1h_mm"),
+                (pl.col("temperatura_c") - pl.col("temperatura_c").shift(4))
+                .round(2)
+                .cast(pl.Float32)
+                .alias("meteo_delta_temp_1h"),
+                pl.when(pl.col("temperatura_c").is_null())
+                .then(None)
+                .when(pl.col("temperatura_c") < 5.0)
+                .then(pl.lit("Frio_Intenso"))
+                .when(pl.col("temperatura_c") < 12.0)
+                .then(pl.lit("Fresco"))
+                .when(pl.col("temperatura_c") <= 26.0)
+                .then(pl.lit("Confort"))
+                .otherwise(pl.lit("Calor"))
+                .alias("meteo_regimen_termico"),
+                (pl.col("visibilidad_m") < 5000.0).cast(pl.Int8).alias("meteo_baja_visibilidad"),
+                (
+                    (pl.col("viento_velocidad_kmh") >= 20.0)
+                    | (pl.col("viento_rachas_kmh").fill_null(0.0) >= 35.0)
+                )
+                .cast(pl.Int8)
+                .alias("meteo_alerta_viento"),
             ]
         )
-
-        arbol = cKDTree(coords_s)
-        d_min, _ = arbol.query(coords_p, k=1)
-        dist_cercano = d_min.astype(np.float32)
-        vecinos = arbol.query_ball_point(coords_p, r=radio_m)
-
-        arr_c = sensores_validos["carga"].to_numpy(dtype=np.float64)
-        arr_o = sensores_validos["ocupacion"].to_numpy(dtype=np.float64)
-        arr_i = sensores_validos["intensidad"].to_numpy(dtype=np.float64)
-        arr_f = sensores_validos["trafico_indice_friccion"].to_numpy(dtype=np.float64)
-        arr_ns = (
-            sensores_validos["nivel_servicio"].fillna(0).to_numpy(dtype=np.int8)
-            if "nivel_servicio" in sensores_validos.columns
-            else np.zeros(len(sensores_validos), dtype=np.int8)
+        .with_columns(
+            [
+                pl.when(pl.col("precipitacion_mm").is_null())
+                .then(None)
+                .otherwise((pl.col("meteo_precip_acum_1h_mm") >= 0.05).cast(pl.Int8))
+                .alias("meteo_calzada_mojada"),
+                (
+                    pl.col("precipitacion_mm").fill_null(0.0) * 3.0
+                    + pl.col("meteo_precip_acum_1h_mm").fill_null(0.0) * 1.5
+                    + pl.when(pl.col("visibilidad_m") < 5000.0)
+                    .then((5000.0 - pl.col("visibilidad_m")) / 2500.0)
+                    .otherwise(0.0)
+                    + pl.when(pl.col("viento_velocidad_kmh") > 15.0)
+                    .then((pl.col("viento_velocidad_kmh") - 15.0) / 15.0)
+                    .otherwise(0.0)
+                    + pl.when(pl.col("temperatura_c") < 3.0)
+                    .then((3.0 - pl.col("temperatura_c")) / 3.0)
+                    .otherwise(0.0)
+                )
+                .round(3)
+                .cast(pl.Float32)
+                .alias("meteo_indice_adversidad"),
+            ]
         )
+        .drop(["_dt_utc", "_dt_madrid"])
+    )
 
-        for i, idxs in enumerate(vecinos):
-            n_sensores[i] = len(idxs)
-            if not idxs:
-                continue
-            idx_arr = np.asarray(idxs, dtype=np.int32)
-            d = np.linalg.norm(coords_s[idx_arr] - coords_p[i], axis=1)
-            w = 1.0 / np.maximum(d, 10.0) ** 2
-
-            val_c = arr_c[idx_arr]
-            mask_c = ~np.isnan(val_c)
-            if mask_c.any():
-                w_c = w[mask_c] / w[mask_c].sum()
-                carga_ent[i] = float(np.sum(val_c[mask_c] * w_c))
-                ocup_ent[i] = float(np.nanmean(arr_o[idx_arr]))
-                int_ent[i] = float(np.nanmean(arr_i[idx_arr]))
-                fric_ent[i] = float(np.nanmean(arr_f[idx_arr]))
-            ns_max[i] = int(np.max(arr_ns[idx_arr]))
-
-    resultado["trafico_n_sensores_radio"] = n_sensores
-    resultado["trafico_dist_sensor_cercano_m"] = dist_cercano
-    resultado["trafico_carga_entorno"] = carga_ent
-    resultado["trafico_ocupacion_entorno"] = ocup_ent
-    resultado["trafico_intensidad_entorno"] = int_ent
-    resultado["trafico_friccion_entorno"] = fric_ent
-    resultado["trafico_nivel_servicio_max"] = ns_max
-    resultado["trafico_presion_entorno"] = (
-        resultado["trafico_carga_entorno"]
-        * (1.0 + np.log1p(np.maximum(resultado["trafico_friccion_entorno"], 0.0)))
-    ).astype(np.float32)
-
-    return resultado
+    return df
