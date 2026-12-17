@@ -1261,18 +1261,10 @@ def limpiar_meteorologia_realtime(
 def limpiar_llegadas_emt_realtime(
     datos: pl.LazyFrame | pl.DataFrame,
     maestro_gtfs: pl.LazyFrame | pl.DataFrame | None = None,
-) -> pl.DataFrame:
+) -> tuple[pl.DataFrame, pl.DataFrame]:
     """
-    Sanea y enriquece las estimaciones longitudinales de llegada en tiempo real de EMT Madrid:
-    - Purga metadatos residuales de sesión local (session_id, session_start_utc, session_end_utc).
-    - Normaliza identificadores (stop_id en mayúsculas, line con relleno zfill(3) en numéricos)
-      y convierte cadenas vacías o nulas de texto en null real.
-    - Anula el doble código centinela de MobilityLabs (888888 en cabecera, 999999 fuera de horizonte)
-      y distancias negativas (< 0 m), preservando la trazabilidad en is_head y emt_estado_operativo.
-    - Deduplica colisiones exactas sobre (timestamp_captura_utc, stop_id, line, bus_id, estimate_arrive_sec).
-    - Inyecta predictores temporales (Europe/Madrid), cinemáticos (velocidad implícita, orden de arribo,
-      intervalo real entre autobuses) y, si se proporciona maestro_gtfs, las métricas objetivo de retraso
-      y regularidad frente al catálogo programado (incluyendo líneas diurnas y red nocturna Búhos).
+    Sanea y enriquece las estimaciones longitudinales de llegada en tiempo real de EMT Madrid,
+    devolviendo la tupla estándar (df_limpio, df_cuarentena) homogénea con todo src/limpieza.py.
     """
     lf = datos.lazy() if isinstance(datos, pl.DataFrame) else datos
     columnas_disponibles = lf.collect_schema().names()
@@ -1301,25 +1293,21 @@ def limpiar_llegadas_emt_realtime(
         .then(None)
         .otherwise(pl.col("bus_id").cast(pl.String).str.strip_chars().str.to_uppercase())
         .alias("bus_id"),
-        (
-            (pl.col("is_head").cast(pl.String).str.to_lowercase() == "true")
-            | (pl.col("estimate_arrive_sec") == 888888)
-        ).alias("is_head"),
-        pl.when((pl.col("estimate_arrive_sec") < 0) | (pl.col("estimate_arrive_sec") >= 888888))
-        .then(None)
-        .otherwise(pl.col("estimate_arrive_sec"))
-        .cast(pl.Int32)
-        .alias("estimate_arrive_sec"),
+        pl.col("estimate_arrive_sec").cast(pl.Int64, strict=False).alias("_arrive_raw"),
         pl.when(pl.col("distance_bus_m") < 0)
         .then(None)
         .otherwise(pl.col("distance_bus_m"))
         .cast(pl.Int32)
         .alias("distance_bus_m"),
+        (
+            (pl.col("is_head").cast(pl.String).str.to_lowercase() == "true")
+            | (pl.col("estimate_arrive_sec") == 888888)
+        ).alias("is_head"),
     ]
     if "position_type_bus" in columnas_disponibles:
         exprs_norm.append(pl.col("position_type_bus").cast(pl.Int8, strict=False))
 
-    df = (
+    df_base = (
         lf.with_columns(exprs_norm)
         .with_columns(
             pl.when(pl.col("_line_raw").str.contains(r"^\d+$"))
@@ -1328,6 +1316,95 @@ def limpiar_llegadas_emt_realtime(
             .alias("line")
         )
         .drop("_line_raw")
+        .collect()
+    )
+
+    cond_clave_nula = (
+        pl.col("timestamp_captura_utc").is_null()
+        | (pl.col("timestamp_captura_utc") == "")
+        | pl.col("stop_id").is_null()
+        | (pl.col("stop_id") == "")
+        | pl.col("line").is_null()
+        | (pl.col("line") == "")
+    )
+    cond_tiempo_corrupto = (
+        pl.col("_arrive_raw").is_null()
+        | (pl.col("_arrive_raw") < 0)
+        | ((pl.col("_arrive_raw") > 7200) & (~pl.col("_arrive_raw").is_in([888888, 999999])))
+    )
+
+    df_gtfs_ref = None
+    if maestro_gtfs is not None:
+        lf_gtfs = maestro_gtfs.lazy() if isinstance(maestro_gtfs, pl.DataFrame) else maestro_gtfs
+        df_gtfs_ref = (
+            lf_gtfs.select(
+                ["stop_id", "route_short_name", "tipo_jornada", "hora_entera", "headway_medio_secs", "velocidad_teorica_kmh"]
+            )
+            .with_columns(
+                pl.col("route_short_name").cast(pl.String).str.strip_chars().str.to_uppercase().alias("_rsn_raw")
+            )
+            .with_columns(
+                pl.when(pl.col("_rsn_raw").str.contains(r"^\d+$"))
+                .then(pl.col("_rsn_raw").str.zfill(3))
+                .otherwise(pl.col("_rsn_raw"))
+                .alias("_route_key")
+            )
+            .group_by(["stop_id", "_route_key", "tipo_jornada", "hora_entera"])
+            .agg(
+                [
+                    pl.col("headway_medio_secs")
+                    .filter(pl.col("headway_medio_secs").is_not_null() & (pl.col("headway_medio_secs") > 0))
+                    .median()
+                    .cast(pl.Float32)
+                    .alias("emt_headway_teorico_seg"),
+                    pl.col("velocidad_teorica_kmh").median().cast(pl.Float32).alias("_vel_teorica_gtfs_kmh"),
+                ]
+            )
+            .collect()
+        )
+        pares_validos_gtfs = df_gtfs_ref.select(["stop_id", "_route_key"]).unique().with_columns(
+            pl.lit(True).alias("_existe_en_gtfs")
+        )
+        df_base = df_base.join(
+            pares_validos_gtfs,
+            left_on=["stop_id", "line"],
+            right_on=["stop_id", "_route_key"],
+            how="left",
+        )
+        cond_huerfano_gtfs = pl.col("_existe_en_gtfs").is_null()
+    else:
+        cond_huerfano_gtfs = pl.lit(False)
+
+    df_evaluado = df_base.with_columns(
+        pl.when(cond_clave_nula)
+        .then(pl.lit("CLAVE_NULA_O_VACIA"))
+        .when(cond_tiempo_corrupto)
+        .then(pl.lit("TIEMPO_ESTIMADO_FUERA_DE_DOMINIO"))
+        .when(cond_huerfano_gtfs)
+        .then(pl.lit("PARADA_O_LINEA_HUERFANA_GTFS"))
+        .otherwise(None)
+        .alias("motivo_cuarentena")
+    )
+
+    cols_aux = [c for c in ("_arrive_raw", "_existe_en_gtfs") if c in df_evaluado.columns]
+
+    df_cuarentena = (
+        df_evaluado.filter(pl.col("motivo_cuarentena").is_not_null())
+        .with_columns(pl.col("_arrive_raw").alias("estimate_arrive_sec"))
+        .drop(cols_aux)
+    )
+
+    df_limpio = (
+        df_evaluado.filter(pl.col("motivo_cuarentena").is_null())
+        .drop(["motivo_cuarentena", *(c for c in ("_existe_en_gtfs",) if c in df_evaluado.columns)])
+        .with_columns(
+            pl.when(pl.col("_arrive_raw") >= 888888)
+            .then(None)
+            .otherwise(pl.col("_arrive_raw"))
+            .cast(pl.Int32)
+            .alias("estimate_arrive_sec")
+        )
+        .drop("_arrive_raw")
         .unique(
             subset=["timestamp_captura_utc", "stop_id", "line", "bus_id", "estimate_arrive_sec"],
             keep="first",
@@ -1390,37 +1467,11 @@ def limpiar_llegadas_emt_realtime(
                 .alias("emt_intervalo_entre_buses_seg"),
             ]
         )
-        .collect()
     )
 
-    if maestro_gtfs is not None:
-        lf_gtfs = maestro_gtfs.lazy() if isinstance(maestro_gtfs, pl.DataFrame) else maestro_gtfs
-        df_gtfs_ref = (
-            lf_gtfs.select(
-                ["stop_id", "route_short_name", "tipo_jornada", "hora_entera", "headway_medio_secs", "velocidad_teorica_kmh"]
-            )
-            .filter(pl.col("headway_medio_secs").is_not_null() & (pl.col("headway_medio_secs") > 0))
-            .with_columns(
-                pl.col("route_short_name").cast(pl.String).str.strip_chars().str.to_uppercase().alias("_rsn_raw")
-            )
-            .with_columns(
-                pl.when(pl.col("_rsn_raw").str.contains(r"^\d+$"))
-                .then(pl.col("_rsn_raw").str.zfill(3))
-                .otherwise(pl.col("_rsn_raw"))
-                .alias("_route_key")
-            )
-            .group_by(["stop_id", "_route_key", "tipo_jornada", "hora_entera"])
-            .agg(
-                [
-                    pl.col("headway_medio_secs").median().cast(pl.Float32).alias("emt_headway_teorico_seg"),
-                    pl.col("velocidad_teorica_kmh").median().cast(pl.Float32).alias("_vel_teorica_gtfs_kmh"),
-                ]
-            )
-            .collect()
-        )
-
-        df = (
-            df.join(
+    if df_gtfs_ref is not None:
+        df_limpio = (
+            df_limpio.join(
                 df_gtfs_ref,
                 left_on=["stop_id", "line", "_tipo_jornada", "_hora_entera"],
                 right_on=["stop_id", "_route_key", "tipo_jornada", "hora_entera"],
@@ -1451,4 +1502,5 @@ def limpiar_llegadas_emt_realtime(
             .drop("_vel_teorica_gtfs_kmh")
         )
 
-    return df.drop(["_dt_utc", "_dt_madrid", "_hora_entera", "_tipo_jornada"])
+    df_limpio = df_limpio.drop(["_dt_utc", "_dt_madrid", "_hora_entera", "_tipo_jornada"])
+    return df_limpio, df_cuarentena
