@@ -24,7 +24,7 @@ const URL_OPEN_METEO = [
 
 const LIMITE_DIARIO_EMT = 4800;
 const LIMITE_WEB_EMT = 150;
-const TAMANO_LOTE_EMT = 10;
+const TAMANO_LOTE_EMT = 9;
 
 async function comprimirGzipBase64(texto: string): Promise<string> {
   const bytes = new TextEncoder().encode(texto);
@@ -511,13 +511,23 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
   const nuevoIdx = (idxInicial + exitosas.length) % totalParadas;
   const enPausa = nuevasReqs >= LIMITE_DIARIO_EMT ? 1 : 0;
 
-  await env.DB.prepare(
+    await env.DB.prepare(
     `UPDATE estado_cuota
      SET peticiones_realizadas = ?, indice_parada_actual = ?, en_pausa_cuota = ?, ultima_actualizacion_utc = ?
      WHERE id = 1`
   )
     .bind(nuevasReqs, nuevoIdx, enPausa, ahoraIso)
     .run();
+
+  if (enPausa === 1) {
+    await notificarCambioEstado(
+      env,
+      "emt",
+      "CONTINGENCIA",
+      `⚠️ *EMT MobilityLabs:* Alcanzado tope preventivo diario (${nuevasReqs}/${LIMITE_DIARIO_EMT} peticiones). Ingesta en pausa hasta reinicio 00:00 UTC.`,
+      ahoraIso
+    );
+  }
 
   return `EMT OK (${nuevasReqs}/${LIMITE_DIARIO_EMT} reqs | ${exitosas.length}/${nConsultas} paradas | ${inserts.length} llegadas)`;
 }
@@ -602,9 +612,9 @@ export default {
       const r = resultados[i];
       const srv = tareas[i].servicio;
 
-      if (r.status === "fulfilled") {
+            if (r.status === "fulfilled") {
         resumen.push({ ok: r.value });
-        if (srv === "emt" && r.value.startsWith("EMT OK")) {
+        if (srv === "emt" && r.value.startsWith("EMT OK") && !r.value.startsWith(`EMT OK (${LIMITE_DIARIO_EMT}/`)) {
           await notificarCambioEstado(
             env,
             "emt",
@@ -613,6 +623,7 @@ export default {
             ahoraIso
           );
         } else if (srv === "meteo") {
+
           const usaRespaldo = r.value.includes("MET-Norway") || r.value.includes("Open-Meteo");
           if (usaRespaldo) {
             await notificarCambioEstado(
