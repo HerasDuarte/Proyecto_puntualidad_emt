@@ -1161,3 +1161,80 @@ def test_limpiar_meteorologia_realtime():
     assert filas[1]["meteo_alerta_viento"] == 1
     assert filas[1]["meteo_indice_adversidad"] > 0.0
 
+
+def test_limpiar_llegadas_emt_realtime():
+    import polars as pl
+
+    from src.limpieza import limpiar_llegadas_emt_realtime
+
+    df_raw = pl.DataFrame(
+        {
+            "session_id": ("SES_1", "SES_1", "SES_1", "SES_1", "SES_1"),
+            "session_start_utc": ("2026-12-10T08:00:00Z",) * 5,
+            "session_end_utc": ("2026-12-10T08:00:10Z",) * 5,
+            "timestamp_captura_utc": (
+                "2026-12-10T08:00:00Z",
+                "2026-12-10T08:00:00Z",
+                "2026-12-10T08:00:00Z",  # duplicado exacto de la fila 2
+                "2026-12-10T08:00:00Z",  # autobús en cabecera (centinela 888888)
+                "2026-12-10T08:00:00Z",  # sin estimación (centinela 999999) + distancia negativa
+            ),
+            "stop_id": (" 9 ", "9", "9", "9", "9"),
+            "line": ("1", "001", "001", "27", "N1"),
+            "destination": ("cristo rey", "moncloa", "moncloa", "", "cibeles"),
+            "bus_id": ("131", "142", "142", "501", "None"),
+            "estimate_arrive_sec": (300, 900, 900, 888888, 999999),
+            "distance_bus_m": (1000, 3000, 3000, 0, -1),
+            "position_type_bus": ("0", "0", "0", "1", "1"),
+            "is_head": ("False", "False", "False", "False", "False"),
+        }
+    )
+
+    df_maestro_mock = pl.DataFrame(
+        {
+            "stop_id": ("9", "9"),
+            "route_short_name": ("1", "N1"),
+            "tipo_jornada": ("LABORABLE", "LABORABLE"),
+            "hora_entera": (9, 9),
+            "headway_medio_secs": (600.0, 2100.0),
+            "velocidad_teorica_kmh": (14.0, 16.0),
+        }
+    )
+
+    limpio = limpiar_llegadas_emt_realtime(df_raw, maestro_gtfs=df_maestro_mock)
+
+    # 1. Deduplicación (5 -> 4 filas) y purga de metadatos de sesión
+    assert limpio.height == 4
+    assert "session_id" not in limpio.columns
+    assert "session_start_utc" not in limpio.columns
+    assert "session_end_utc" not in limpio.columns
+
+    # 2. Verificación por línea normalizada (zfill(3))
+    fila_001_1 = limpio.filter((pl.col("line") == "001") & (pl.col("emt_orden_arribo_linea") == 1)).to_dicts()[0]
+    fila_001_2 = limpio.filter((pl.col("line") == "001") & (pl.col("emt_orden_arribo_linea") == 2)).to_dicts()[0]
+    fila_027 = limpio.filter(pl.col("line") == "027").to_dicts()[0]
+    fila_n1 = limpio.filter(pl.col("line") == "N1").to_dicts()[0]
+
+    # Primer autobús línea 001 (300 s -> 5 min, 1000 m -> 12 km/h, exceso espera = 300 - 300 = 0 s)
+    assert fila_001_1["destination"] == "CRISTO REY"
+    assert abs(fila_001_1["emt_espera_min"] - 5.0) < 1e-4
+    assert abs(fila_001_1["emt_velocidad_aprox_kmh"] - 12.0) < 1e-3
+    assert abs(fila_001_1["emt_exceso_espera_seg"] - 0.0) < 1e-3
+    assert abs(fila_001_1["emt_deficit_velocidad_kmh"] - (-2.0)) < 1e-3
+
+    # Segundo autobús línea 001 (intervalo = 900 - 300 = 600 s == headway teórico 600 s -> ratio 1.0)
+    assert abs(fila_001_2["emt_intervalo_entre_buses_seg"] - 600.0) < 1e-3
+    assert abs(fila_001_2["emt_desviacion_headway_seg"] - 0.0) < 1e-3
+    assert abs(fila_001_2["emt_ratio_regularidad"] - 1.0) < 1e-3
+    assert fila_001_2["emt_exceso_espera_seg"] is None
+
+    # Centinela 888888 (en cabecera) y 999999 (sin estimación + distance_bus_m < 0 -> None)
+    assert fila_027["is_head"] is True
+    assert fila_027["estimate_arrive_sec"] is None
+    assert fila_027["emt_estado_operativo"] == "En_Cabecera"
+    assert fila_027["destination"] is None
+
+    assert fila_n1["estimate_arrive_sec"] is None
+    assert fila_n1["distance_bus_m"] is None
+    assert fila_n1["bus_id"] is None
+    assert fila_n1["emt_estado_operativo"] == "Sin_Estimacion"

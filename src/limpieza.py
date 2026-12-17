@@ -1256,3 +1256,199 @@ def limpiar_meteorologia_realtime(
     )
 
     return df
+
+
+def limpiar_llegadas_emt_realtime(
+    datos: pl.LazyFrame | pl.DataFrame,
+    maestro_gtfs: pl.LazyFrame | pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """
+    Sanea y enriquece las estimaciones longitudinales de llegada en tiempo real de EMT Madrid:
+    - Purga metadatos residuales de sesión local (session_id, session_start_utc, session_end_utc).
+    - Normaliza identificadores (stop_id en mayúsculas, line con relleno zfill(3) en numéricos)
+      y convierte cadenas vacías o nulas de texto en null real.
+    - Anula el doble código centinela de MobilityLabs (888888 en cabecera, 999999 fuera de horizonte)
+      y distancias negativas (< 0 m), preservando la trazabilidad en is_head y emt_estado_operativo.
+    - Deduplica colisiones exactas sobre (timestamp_captura_utc, stop_id, line, bus_id, estimate_arrive_sec).
+    - Inyecta predictores temporales (Europe/Madrid), cinemáticos (velocidad implícita, orden de arribo,
+      intervalo real entre autobuses) y, si se proporciona maestro_gtfs, las métricas objetivo de retraso
+      y regularidad frente al catálogo programado (incluyendo líneas diurnas y red nocturna Búhos).
+    """
+    lf = datos.lazy() if isinstance(datos, pl.DataFrame) else datos
+    columnas_disponibles = lf.collect_schema().names()
+
+    cols_sesion = [
+        c for c in ("session_id", "session_start_utc", "session_end_utc") if c in columnas_disponibles
+    ]
+    if cols_sesion:
+        lf = lf.drop(cols_sesion)
+
+    exprs_norm = [
+        pl.col("timestamp_captura_utc").cast(pl.String).str.strip_chars(),
+        pl.col("stop_id").cast(pl.String).str.strip_chars().str.to_uppercase(),
+        pl.col("line").cast(pl.String).str.strip_chars().str.to_uppercase().alias("_line_raw"),
+        pl.when(
+            pl.col("destination").is_null()
+            | pl.col("destination").cast(pl.String).str.strip_chars().str.to_lowercase().is_in(["", "none", "null", "nan"])
+        )
+        .then(None)
+        .otherwise(pl.col("destination").cast(pl.String).str.strip_chars().str.to_uppercase())
+        .alias("destination"),
+        pl.when(
+            pl.col("bus_id").is_null()
+            | pl.col("bus_id").cast(pl.String).str.strip_chars().str.to_lowercase().is_in(["", "none", "null", "nan"])
+        )
+        .then(None)
+        .otherwise(pl.col("bus_id").cast(pl.String).str.strip_chars().str.to_uppercase())
+        .alias("bus_id"),
+        (
+            (pl.col("is_head").cast(pl.String).str.to_lowercase() == "true")
+            | (pl.col("estimate_arrive_sec") == 888888)
+        ).alias("is_head"),
+        pl.when((pl.col("estimate_arrive_sec") < 0) | (pl.col("estimate_arrive_sec") >= 888888))
+        .then(None)
+        .otherwise(pl.col("estimate_arrive_sec"))
+        .cast(pl.Int32)
+        .alias("estimate_arrive_sec"),
+        pl.when(pl.col("distance_bus_m") < 0)
+        .then(None)
+        .otherwise(pl.col("distance_bus_m"))
+        .cast(pl.Int32)
+        .alias("distance_bus_m"),
+    ]
+    if "position_type_bus" in columnas_disponibles:
+        exprs_norm.append(pl.col("position_type_bus").cast(pl.Int8, strict=False))
+
+    df = (
+        lf.with_columns(exprs_norm)
+        .with_columns(
+            pl.when(pl.col("_line_raw").str.contains(r"^\d+$"))
+            .then(pl.col("_line_raw").str.zfill(3))
+            .otherwise(pl.col("_line_raw"))
+            .alias("line")
+        )
+        .drop("_line_raw")
+        .unique(
+            subset=["timestamp_captura_utc", "stop_id", "line", "bus_id", "estimate_arrive_sec"],
+            keep="first",
+        )
+        .with_columns(
+            pl.col("timestamp_captura_utc")
+            .str.replace(r"Z$", "+00:00")
+            .str.to_datetime(time_unit="us", time_zone="UTC")
+            .alias("_dt_utc")
+        )
+        .with_columns(pl.col("_dt_utc").dt.convert_time_zone("Europe/Madrid").alias("_dt_madrid"))
+        .with_columns(
+            [
+                (
+                    pl.col("_dt_madrid").dt.hour().cast(pl.Float32)
+                    + pl.col("_dt_madrid").dt.minute().cast(pl.Float32) / 60.0
+                ).alias("hora_decimal_madrid"),
+                (pl.col("_dt_madrid").dt.weekday() >= 6).alias("es_fin_de_semana"),
+                (pl.col("_dt_madrid").dt.hour().cast(pl.Int32) % 24).alias("_hora_entera"),
+                pl.when(pl.col("_dt_madrid").dt.weekday() >= 6)
+                .then(pl.lit("FIN_DE_SEMANA"))
+                .when(pl.col("_dt_madrid").dt.weekday() == 5)
+                .then(pl.lit("VIERNES_VISPERA"))
+                .otherwise(pl.lit("LABORABLE"))
+                .alias("_tipo_jornada"),
+                (pl.col("estimate_arrive_sec").cast(pl.Float32) / 60.0).round(2).alias("emt_espera_min"),
+                pl.when((pl.col("estimate_arrive_sec") > 0) & (pl.col("distance_bus_m") >= 0))
+                .then(
+                    ((pl.col("distance_bus_m").cast(pl.Float32) / pl.col("estimate_arrive_sec").cast(pl.Float32)) * 3.6)
+                    .clip(0.0, 80.0)
+                    .round(2)
+                )
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("emt_velocidad_aprox_kmh"),
+                pl.when(pl.col("is_head"))
+                .then(pl.lit("En_Cabecera"))
+                .when(pl.col("estimate_arrive_sec").is_null())
+                .then(pl.lit("Sin_Estimacion"))
+                .when(pl.col("estimate_arrive_sec") <= 120)
+                .then(pl.lit("Inminente_<2min"))
+                .when(pl.col("estimate_arrive_sec") <= 900)
+                .then(pl.lit("Aproximacion_Media"))
+                .otherwise(pl.lit("Lejano_>15min"))
+                .alias("emt_estado_operativo"),
+            ]
+        )
+        .sort(["timestamp_captura_utc", "stop_id", "line", "estimate_arrive_sec"], nulls_last=True)
+        .with_columns(
+            [
+                pl.cum_count("line")
+                .over(["timestamp_captura_utc", "stop_id", "line"])
+                .cast(pl.Int8)
+                .alias("emt_orden_arribo_linea"),
+                (
+                    pl.col("estimate_arrive_sec")
+                    - pl.col("estimate_arrive_sec").shift(1).over(["timestamp_captura_utc", "stop_id", "line"])
+                )
+                .cast(pl.Float32)
+                .alias("emt_intervalo_entre_buses_seg"),
+            ]
+        )
+        .collect()
+    )
+
+    if maestro_gtfs is not None:
+        lf_gtfs = maestro_gtfs.lazy() if isinstance(maestro_gtfs, pl.DataFrame) else maestro_gtfs
+        df_gtfs_ref = (
+            lf_gtfs.select(
+                ["stop_id", "route_short_name", "tipo_jornada", "hora_entera", "headway_medio_secs", "velocidad_teorica_kmh"]
+            )
+            .filter(pl.col("headway_medio_secs").is_not_null() & (pl.col("headway_medio_secs") > 0))
+            .with_columns(
+                pl.col("route_short_name").cast(pl.String).str.strip_chars().str.to_uppercase().alias("_rsn_raw")
+            )
+            .with_columns(
+                pl.when(pl.col("_rsn_raw").str.contains(r"^\d+$"))
+                .then(pl.col("_rsn_raw").str.zfill(3))
+                .otherwise(pl.col("_rsn_raw"))
+                .alias("_route_key")
+            )
+            .group_by(["stop_id", "_route_key", "tipo_jornada", "hora_entera"])
+            .agg(
+                [
+                    pl.col("headway_medio_secs").median().cast(pl.Float32).alias("emt_headway_teorico_seg"),
+                    pl.col("velocidad_teorica_kmh").median().cast(pl.Float32).alias("_vel_teorica_gtfs_kmh"),
+                ]
+            )
+            .collect()
+        )
+
+        df = (
+            df.join(
+                df_gtfs_ref,
+                left_on=["stop_id", "line", "_tipo_jornada", "_hora_entera"],
+                right_on=["stop_id", "_route_key", "tipo_jornada", "hora_entera"],
+                how="left",
+            )
+            .with_columns(
+                [
+                    pl.when(pl.col("emt_orden_arribo_linea") == 1)
+                    .then((pl.col("estimate_arrive_sec").cast(pl.Float32) - (pl.col("emt_headway_teorico_seg") / 2.0)).round(1))
+                    .otherwise(None)
+                    .cast(pl.Float32)
+                    .alias("emt_exceso_espera_seg"),
+                    (pl.col("emt_intervalo_entre_buses_seg") - pl.col("emt_headway_teorico_seg"))
+                    .round(1)
+                    .cast(pl.Float32)
+                    .alias("emt_desviacion_headway_seg"),
+                    pl.when(pl.col("emt_headway_teorico_seg") > 0)
+                    .then((pl.col("emt_intervalo_entre_buses_seg") / pl.col("emt_headway_teorico_seg")).round(3))
+                    .otherwise(None)
+                    .cast(pl.Float32)
+                    .alias("emt_ratio_regularidad"),
+                    (pl.col("emt_velocidad_aprox_kmh") - pl.col("_vel_teorica_gtfs_kmh"))
+                    .round(2)
+                    .cast(pl.Float32)
+                    .alias("emt_deficit_velocidad_kmh"),
+                ]
+            )
+            .drop("_vel_teorica_gtfs_kmh")
+        )
+
+    return df.drop(["_dt_utc", "_dt_madrid", "_hora_entera", "_tipo_jornada"])
