@@ -31,7 +31,10 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
 >   * *Unificación Visual en Cuadernos (`notebooks/01`–`12`):* Estandarizadas todas las tablas de los cuadernos exploratorios con `Pandas Styler` sin índice y paleta corporativa oficial de EMT Madrid (`#005596`, `#009639`, `#E30613`).
 >   * *Producción, Resiliencia 24/7 y Pruebas (`src/limpieza.py`, `cloudflare_worker/src/index.ts`, `tests/test_pipeline.py`):* Implementada `limpiar_llegadas_emt_realtime` junto con su test unitario (`34` tests pasando en `pytest`) y ajustado el lote EMT del Worker de `10` a `9` paradas (`4.320` reqs/día) con aviso de estado `CONTINGENCIA` en Telegram para garantizar ingesta continua las 24 horas sin pausas por cuota.
 >   * *Producción y Suite de Pruebas (`src/limpieza.py` + `tests/test_pipeline.py`):* Implementada `limpiar_meteorologia_realtime` junto con su test unitario (`33` tests pasando en `pytest`).
-
+> * **Ensamblaje de Capa *Silver* Unificada, Contrato de Cuarentena y Suite de `35` Tests (`21/12/2026`):**
+>   * *Contrato Dual de Cuarentena EMT (`src/limpieza.py` + `notebooks/12_EDA_llegadas_emt.ipynb`):* Estandarizada `limpiar_llegadas_emt_realtime` con retorno `(df_limpio, df_cuarentena)` homogéneo con todo el módulo de limpieza, aislando a `data/quarantine/emt_llegadas_cuarentena.parquet` lanzaderas internas de personal (`903`–`921`), servicios especiales sin malla fija (`SE6`) y paradas provisionales de desvío por obras.
+>   * *Acoplamientos Espacio-Temporales Reutilizables (`src/utils.py`):* Implementadas `acoplar_trafico_idw_temporal` (pre-filtrado activo IDW `<= 500 m` y `join_asof` `backward` con tolerancia `15 min` sobre más de 33,9 millones de lecturas), `acoplar_meteorologia_temporal` (`join_asof` `backward` con tolerancia `60 min`) y `asignar_particion_temporal` (corte cronológico estricto por días completos en hora oficial de Madrid `train` / `val` / `test`).
+>   * *Pipeline de Capa Silver (`scripts/construir_capa_silver.py` + `docs/13_capa_silver_Dict.md` + `tests/test_pipeline.py`):* Consolidada la matriz tabular `data/processed/capa_silver.parquet` (`390.821` filas × `48` columnas, `10,74 MB ZSTD`) y ampliada la suite automatizada a `35` tests unitarios en verde sin warnings (`pytest`).
 
 
 
@@ -67,9 +70,10 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
   - Implementados `notebooks/11_EDA_meteorologia.ipynb`, `docs/11_meteorologia_Dict.md` (24 variables unificadas) y `limpiar_meteorologia_realtime` en `src/limpieza.py`, ampliando la suite automatizada a `33` tests unitarios en verde.
 - [x] **Cierre de los 4 EDAs Dinámicos, Diccionarios y Limpieza en Producción (`18/12/2026`):**
   - Completados los 4 cuadernos dinámicos (`09_EDA_maestro`, `10_EDA_sensores_trafico`, `11_EDA_meteorologia` y `12_EDA_llegadas_emt`), sus diccionarios (`docs/09`–`12`), la función `detectar_huecos_temporales`, el enlace relacional de 24 horas (incluidos *Búhos*) y `limpiar_llegadas_emt_realtime` en `src/limpieza.py` (`34` tests unitarios en verde).
-- [ ] **Capa *Silver* Unificada y Modelo 1 (*Baseline Estructural GTFS*):**
-  - Ensamblar la matriz unificada *Silver* cruzando llegadas saneadas (`emt_exceso_espera_seg`, `emt_desviacion_headway_seg`, `emt_deficit_velocidad_kmh`) con `maestro_gtfs.parquet` y entrenar el **Modelo 1**, fijando la partición temporal de validación y las métricas base (`MAE`, `RMSE`, `R²`).
-  - Calcular la variable objetivo (`retraso_real_seg`) cruzando llegadas reales con `maestro_gtfs.parquet` y entrenar el **Modelo 1**, fijando el conjunto de validación (*test set*) y las métricas base (`MAE`, `RMSE`, `R²`).
+- [x] **Construcción de la Capa *Silver* Unificada (`21/12/2026`):**
+  - Implementado `scripts/construir_capa_silver.py`, helpers reutilizables en `src/utils.py` (`acoplar_trafico_idw_temporal`, `acoplar_meteorologia_temporal`, `asignar_particion_temporal`) y `docs/13_capa_silver_Dict.md`, consolidando `data/processed/capa_silver.parquet` (`390.821` filas × `48` columnas) con partición cronológica `train` / `val` / `test` y `35` tests unitarios en verde.
+- [ ] **Modelo 1 — Entrenamiento y Evaluación del *Baseline* Estructural (`GTFS`):**
+  - Entrenar el **Modelo 1** sobre la partición `train` / `val` de `capa_silver.parquet` usando exclusivamente predictores estructurales GTFS y variables temporales, evaluando sobre `test` (`MAE`, `RMSE`, `R²`) tanto `emt_desviacion_headway_seg` (regularidad entre buses) como `emt_exceso_espera_seg` (demora percibida en el 1.er autobús).
 - [ ] **Modelo 2 — Entrenamiento y Evaluación con Contexto Vial (`GTFS + Tráfico`):**
   - Entrenar el **Modelo 2** incorporando las 7 variables espaciales de `src/sensores_trafico.py` mediante cruce temporal (`merge_asof`) sobre el mismo conjunto de validación y cuantificar la reducción de error respecto al Modelo 1.
 - [ ] **Modelo 3 — Enriquecimiento Meteorológico y Comparativa Final (`13_Comparativa_Modelos.ipynb`):**

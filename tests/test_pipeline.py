@@ -1247,3 +1247,89 @@ def test_limpiar_llegadas_emt_realtime():
     assert fila_n1["distance_bus_m"] is None
     assert fila_n1["bus_id"] is None
     assert fila_n1["emt_estado_operativo"] == "Sin_Estimacion"
+
+
+def test_acoplamiento_y_particion_capa_silver():
+    from datetime import datetime, timezone
+
+    import polars as pl
+
+    from src.utils import (
+        acoplar_meteorologia_temporal,
+        acoplar_trafico_idw_temporal,
+        asignar_particion_temporal,
+    )
+
+    # 1. Dataset base de llegadas EMT en 3 días distintos
+    df_emt = pl.DataFrame(
+        {
+            "stop_id": ("9", "9", "9", "9"),
+            "line": ("001", "001", "001", "001"),
+            "ts_emt_utc": (
+                datetime(2026, 12, 10, 8, 12, tzinfo=timezone.utc),  # Día 1 -> train (tráfico 08:05 = 7 min atrás -> OK)
+                datetime(2026, 12, 10, 9, 30, tzinfo=timezone.utc),  # Día 1 -> train (tráfico 08:05 = 85 min atrás -> > 15m -> None)
+                datetime(2026, 12, 11, 8, 10, tzinfo=timezone.utc),  # Día 2 -> val
+                datetime(2026, 12, 12, 8, 10, tzinfo=timezone.utc),  # Día 3 -> test
+            ),
+            "hora_decimal_madrid": (9.2, 10.5, 9.16, 9.16),
+        }
+    )
+
+    df_maestro = pl.DataFrame(
+        {
+            "stop_id": ("9",),
+            "stop_lat": (40.4200,),
+            "stop_lon": (-3.7050,),
+        }
+    )
+
+    # Dos sensores: uno muy cercano (~55 m) con carga 80 y otro más lejano (~220 m) con carga 20
+    # Además un boletín futuro a las 08:15 con carga 99 que NO debe usarse a las 08:12 (backward)
+    df_trafico = pl.DataFrame(
+        {
+            "timestamp_captura_utc": (
+                "2026-12-10T08:05:00Z",
+                "2026-12-10T08:05:00Z",
+                "2026-12-10T08:15:00Z",
+            ),
+            "idelem": (101, 102, 101),
+            "lat": (40.4205, 40.4220, 40.4205),
+            "lon": (-3.7050, -3.7050, -3.7050),
+            "carga": (80.0, 20.0, 99.0),
+            "ocupacion": (40.0, 10.0, 90.0),
+            "intensidad": (1200.0, 400.0, 2000.0),
+            "trafico_indice_friccion": (3.2, 0.2, 9.0),
+            "nivel_servicio": (2, 1, 3),
+        }
+    )
+
+    df_meteo = pl.DataFrame(
+        {
+            "timestamp_captura_utc": (
+                "2026-12-10T07:45:00Z",  # 27 min antes de 08:12 -> válido (< 60m); 105 min antes de 09:30 -> caducado
+                "2026-12-10T09:40:00Z",  # futuro respecto a 09:30 -> no debe usarse
+            ),
+            "temperatura_c": (8.5, 14.0),
+            "precipitacion_mm": (1.2, 0.0),
+            "meteo_lluvia_activa": (True, False),
+        }
+    )
+
+    res = acoplar_trafico_idw_temporal(df_emt, df_maestro, df_trafico, radio_m=500.0, tolerancia="15m")
+    res = acoplar_meteorologia_temporal(res, df_meteo, tolerancia="60m")
+    res = asignar_particion_temporal(res, col_ts="ts_emt_utc", ratio_train=0.5, ratio_val=0.25).sort("ts_emt_utc")
+
+    filas = res.to_dicts()
+
+    # Fila 0 (08:12): IDW pondera mucho más al sensor 101 (carga 80) que al 102 (carga 20), sin ver el 99 de las 08:15
+    assert filas[0]["trafico_n_sensores_radio"] == 2
+    assert 70.0 < filas[0]["trafico_carga_entorno"] < 80.0
+    assert abs(filas[0]["temperatura_c"] - 8.5) < 1e-4
+    assert filas[0]["meteo_lluvia_activa"] is True
+
+    # Fila 1 (09:30): tanto tráfico (08:05 -> 85 min) como meteo (07:45 -> 105 min) superan tolerancia -> None
+    assert filas[1]["trafico_carga_entorno"] is None
+    assert filas[1]["temperatura_c"] is None
+
+    # Partición cronológica estricta por días completos
+    assert [f["split_temporal"] for f in filas] == ["train", "train", "val", "test"]

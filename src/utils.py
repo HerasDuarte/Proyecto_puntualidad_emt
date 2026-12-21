@@ -20,8 +20,10 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+import polars as pl
 import requests
 from huggingface_hub import HfApi
+from scipy.spatial import cKDTree
 
 from src.config import (
     DIR_PROCESSED,
@@ -701,7 +703,6 @@ def calcular_entorno_idw_paradas(
     Proyecta los 8 predictores espaciales IDW de entorno vial sobre el catálogo de paradas EMT
     mediante vecindad geodésica (cKDTree) en un radio operativo `radio_m`.
     """
-    from scipy.spatial import cKDTree
 
     resultado = df_paradas.copy()
     n_paradas = len(resultado)
@@ -779,3 +780,276 @@ def calcular_entorno_idw_paradas(
     ).astype(np.float32)
 
     return resultado
+
+
+def acoplar_trafico_idw_temporal(
+    df_emt: pl.DataFrame,
+    df_maestro: pl.DataFrame,
+    df_trafico: pl.DataFrame,
+    radio_m: float = 500.0,
+    tolerancia: str = "15m",
+) -> pl.DataFrame:
+    """
+    Calcula la matriz estática de pesos IDW (<= 500 m) entre paradas EMT y sensores viales,
+    agrega cada boletín de tráfico únicamente sobre los (stop_id, ts_trafico_utc) necesarios
+    para la ventana backward y acopla mediante join_asof sin fuga temporal.
+    """
+    df_paradas = (
+        df_maestro.select(["stop_id", "stop_lat", "stop_lon"])
+        .unique(subset=["stop_id"])
+        .filter(pl.col("stop_lat").is_not_null() & pl.col("stop_lon").is_not_null())
+        .to_pandas()
+    )
+    df_sensores = (
+        df_trafico.filter(pl.col("lat").is_not_null() & pl.col("lon").is_not_null())
+        .select(["idelem", "lat", "lon"])
+        .unique(subset=["idelem"])
+        .to_pandas()
+    )
+
+    lat_ref_rad = np.deg2rad(40.4168)
+    m_por_deg_lat = 111_132.0
+    m_por_deg_lon = 111_320.0 * np.cos(lat_ref_rad)
+
+    coords_paradas = np.column_stack(
+        [df_paradas["stop_lat"].to_numpy() * m_por_deg_lat, df_paradas["stop_lon"].to_numpy() * m_por_deg_lon]
+    )
+    coords_sensores = np.column_stack(
+        [df_sensores["lat"].to_numpy() * m_por_deg_lat, df_sensores["lon"].to_numpy() * m_por_deg_lon]
+    )
+
+    arbol = cKDTree(coords_sensores)
+    dist_min_m, _ = arbol.query(coords_paradas, k=1)
+    vecinos = arbol.query_ball_point(coords_paradas, r=radio_m)
+
+    pares_stop = []
+    pares_idelem = []
+    pares_peso = []
+    stop_ids_arr = df_paradas["stop_id"].to_numpy()
+    idelems_arr = df_sensores["idelem"].to_numpy()
+
+    for i, idxs in enumerate(vecinos):
+        if not idxs:
+            continue
+        idx_arr = np.asarray(idxs, dtype=np.int32)
+        d = np.linalg.norm(coords_sensores[idx_arr] - coords_paradas[i], axis=1)
+        w = 1.0 / (np.maximum(d, 10.0) ** 2)
+        pares_stop.extend([stop_ids_arr[i]] * len(idx_arr))
+        pares_idelem.extend(idelems_arr[idx_arr].tolist())
+        pares_peso.extend(w.tolist())
+
+    df_estatico_paradas = pl.DataFrame(
+        {
+            "stop_id": pl.Series(df_paradas["stop_id"].tolist(), dtype=pl.String),
+            "trafico_n_sensores_radio": pl.Series([len(v) for v in vecinos], dtype=pl.Int16),
+            "trafico_dist_sensor_cercano_m": pl.Series(dist_min_m.astype(np.float32), dtype=pl.Float32),
+        }
+    )
+
+    df_pesos = pl.DataFrame(
+        {
+            "stop_id": pl.Series(pares_stop, dtype=pl.String),
+            "idelem": pl.Series(pares_idelem, dtype=df_trafico["idelem"].dtype),
+            "peso_idw": pl.Series(pares_peso, dtype=pl.Float64),
+        }
+    )
+
+    # Pre-filtrar los pares activos (stop_id, ts_trafico_utc) presentes en la ventana backward de df_emt
+    # para evitar multiplicar 35M lecturas por todas las paradas no consultadas en cada minuto
+    df_slots_emt = (
+        df_emt.select(["stop_id", "ts_emt_utc"])
+        .with_columns(pl.col("ts_emt_utc").dt.truncate("5m").alias("ts_base"))
+        .select(
+            [
+                pl.col("stop_id"),
+                pl.concat_list(
+                    [
+                        pl.col("ts_base"),
+                        pl.col("ts_base") - pl.duration(minutes=5),
+                        pl.col("ts_base") - pl.duration(minutes=10),
+                        pl.col("ts_base") - pl.duration(minutes=15),
+                    ]
+                ).alias("ts_trafico_utc"),
+            ]
+        )
+        .explode("ts_trafico_utc")
+        .unique()
+    )
+
+    df_pares_activos = df_slots_emt.join(df_pesos, on="stop_id", how="inner")
+
+    df_trafico_ts = (
+        df_trafico.filter(pl.col("idelem").is_in(df_pesos["idelem"].unique().implode()))
+        .with_columns(
+            pl.col("timestamp_captura_utc")
+            .str.replace(r"Z$", "+00:00")
+            .str.to_datetime(time_unit="us", time_zone="UTC")
+            .dt.truncate("5m")
+            .alias("ts_trafico_utc")
+        )
+        .select(
+            [
+                "ts_trafico_utc",
+                "idelem",
+                "carga",
+                "ocupacion",
+                "intensidad",
+                "trafico_indice_friccion",
+                "nivel_servicio",
+            ]
+        )
+        .unique(subset=["ts_trafico_utc", "idelem"], keep="last")
+    )
+
+    df_trafico_parada = (
+        df_pares_activos.join(df_trafico_ts, on=["ts_trafico_utc", "idelem"], how="inner")
+        .with_columns(
+            pl.when(pl.col("carga").is_not_null())
+            .then(pl.col("peso_idw"))
+            .otherwise(0.0)
+            .alias("_w_carga")
+        )
+        .group_by(["stop_id", "ts_trafico_utc"])
+        .agg(
+            [
+                pl.when(pl.col("_w_carga").sum() > 0)
+                .then((pl.col("carga") * pl.col("_w_carga")).sum() / pl.col("_w_carga").sum())
+                .otherwise(None)
+                .cast(pl.Float32)
+                .alias("trafico_carga_entorno"),
+                pl.col("ocupacion").mean().cast(pl.Float32).alias("trafico_ocupacion_entorno"),
+                pl.col("intensidad").mean().cast(pl.Float32).alias("trafico_intensidad_entorno"),
+                pl.col("trafico_indice_friccion").mean().cast(pl.Float32).alias("trafico_friccion_entorno"),
+                pl.col("nivel_servicio").max().fill_null(0).cast(pl.Int8).alias("trafico_nivel_servicio_max"),
+            ]
+        )
+        .with_columns(
+            (
+                pl.col("trafico_carga_entorno")
+                * (1.0 + pl.col("trafico_friccion_entorno").clip(lower_bound=0.0).log1p())
+            )
+            .cast(pl.Float32)
+            .alias("trafico_presion_entorno")
+        )
+        .sort(["stop_id", "ts_trafico_utc"])
+    )
+
+    df_emt_ord = df_emt.sort(["stop_id", "ts_emt_utc"])
+    df_con_trafico = df_emt_ord.join_asof(
+    df_trafico_parada,
+    left_on="ts_emt_utc",
+    right_on="ts_trafico_utc",
+    by="stop_id",
+    strategy="backward",
+    tolerance=tolerancia,
+    check_sortedness=False,
+)
+
+    return df_con_trafico.join(df_estatico_paradas, on="stop_id", how="left")
+
+
+def acoplar_meteorologia_temporal(
+    df_emt: pl.DataFrame,
+    df_meteo: pl.DataFrame,
+    tolerancia: str = "60m",
+) -> pl.DataFrame:
+    """
+    Acopla la serie meteorológica saneada (Madrid-Retiro) sobre las llegadas EMT
+    mediante join_asof hacia atrás (strategy='backward', tolerancia 60 min) sin fuga temporal.
+    """
+    cols_meteo = [
+        c
+        for c in (
+            "temperatura_c",
+            "precipitacion_mm",
+            "viento_kmh",
+            "humedad_relativa_pct",
+            "meteo_lluvia_activa",
+            "meteo_suelo_mojado",
+            "meteo_lluvia_acum_1h_mm",
+            "meteo_lluvia_acum_3h_mm",
+            "meteo_horas_desde_ultima_lluvia",
+            "meteo_intensidad_lluvia_cat",
+            "meteo_viento_fuerte",
+            "meteo_alerta_termica",
+            "meteo_indice_adversidad_vial",
+            "meteo_confort_termico_c",
+        )
+        if c in df_meteo.columns
+    ]
+
+    df_meteo_ord = (
+        df_meteo.with_columns(
+            pl.col("timestamp_captura_utc")
+            .str.replace(r"Z$", "+00:00")
+            .str.to_datetime(time_unit="us", time_zone="UTC")
+            .alias("ts_meteo_utc")
+        )
+        .select(["ts_meteo_utc", *cols_meteo])
+        .unique(subset=["ts_meteo_utc"], keep="last")
+        .sort("ts_meteo_utc")
+    )
+
+    return df_emt.sort("ts_emt_utc").join_asof(
+        df_meteo_ord,
+        left_on="ts_emt_utc",
+        right_on="ts_meteo_utc",
+        strategy="backward",
+        tolerance=tolerancia,
+    )
+
+
+def asignar_particion_temporal(
+    df: pl.DataFrame,
+    col_ts: str = "ts_emt_utc",
+    ratio_train: float = 0.75,
+    ratio_val: float = 0.10,
+    fecha_corte_test: str | None = None,
+) -> pl.DataFrame:
+    """
+    Asigna la partición cronológica estricta ('train', 'val', 'test') por días naturales
+    completos en horario oficial de Madrid (Europe/Madrid) para evitar fuga temporal
+    por autocorrelación entre minutos consecutivos.
+
+    Si se especifica fecha_corte_test ('YYYY-MM-DD'), todos los registros a partir de
+    ese día (inclusive) van a 'test' y el bloque previo se divide en 'train' / 'val'.
+    """
+    df_con_dia = df.with_columns(
+        pl.col(col_ts).dt.convert_time_zone("Europe/Madrid").dt.strftime("%Y-%m-%d").alias("_dia_madrid")
+    )
+    dias_unicos = sorted(df_con_dia["_dia_madrid"].unique().to_list())
+    n_dias = len(dias_unicos)
+
+    if n_dias < 3:
+        raise ValueError(f"Se requieren al menos 3 días distintos para particionar (detectados: {n_dias}).")
+
+    if fecha_corte_test is not None:
+        dias_previos = [d for d in dias_unicos if d < fecha_corte_test]
+        dias_test = [d for d in dias_unicos if d >= fecha_corte_test]
+        if not dias_previos or not dias_test:
+            raise ValueError(
+                f"fecha_corte_test='{fecha_corte_test}' deja vacío el bloque previo ({len(dias_previos)} días) "
+                f"o el bloque de test ({len(dias_test)} días)."
+            )
+        idx_val = max(1, int(round(len(dias_previos) * (ratio_train / (ratio_train + ratio_val)))))
+        if idx_val >= len(dias_previos):
+            idx_val = len(dias_previos) - 1
+        corte_val = dias_previos[idx_val]
+        corte_test = dias_test[0]
+    else:
+        idx_train = max(1, int(round(n_dias * ratio_train)))
+        idx_val = max(idx_train + 1, int(round(n_dias * (ratio_train + ratio_val))))
+        if idx_val >= n_dias:
+            idx_val = n_dias - 1
+            idx_train = max(1, idx_val - 1)
+        corte_val = dias_unicos[idx_train]
+        corte_test = dias_unicos[idx_val]
+
+    return df_con_dia.with_columns(
+        pl.when(pl.col("_dia_madrid") < corte_val)
+        .then(pl.lit("train"))
+        .when(pl.col("_dia_madrid") < corte_test)
+        .then(pl.lit("val"))
+        .otherwise(pl.lit("test"))
+        .alias("split_temporal")
+    ).drop("_dia_madrid")

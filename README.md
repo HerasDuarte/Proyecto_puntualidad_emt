@@ -46,10 +46,11 @@ Proyecto_puntualidad_emt/
 │       ├── *_limpio.csv                 # 8 tablas GTFS saneadas
 │       ├── m30_oficial.geojson          # Polígono oficial de la circunvalación M-30
 │       ├── maestro_gtfs.parquet         # Tabla Analítica Maestra consolidada (49 columnas)
+|       ├── capa_silver.parquet          # Matriz tabular uificada lista para ML (48 columnas)
 │       ├── catalogo_dashboard/          # Catálogo Parquet optimizado (846 KB) para el dashboard
 │       ├── cuarentena/                  # Registros huérfanos aislados pendientes de reconciliación
 │       └── versiones_gtfs/              # Historial JSON y copias versionadas de maestro_gtfs
-├── docs/                                # Diccionarios de datos auditados (01 a 12)
+├── docs/                                # Diccionarios de datos auditados (01 a 13)
 ├── notebooks/                           # EDAs estructurales y espaciales (01 a 12)
 ├── reports/                             # Mapas estáticos PNG e interactivos HTML
 ├── src/
@@ -63,6 +64,7 @@ Proyecto_puntualidad_emt/
 ├── scripts/
 │   ├── pipeline_limpieza.py             # Ejecuta la limpieza completa de las 8 tablas GTFS
 │   ├── construir_maestro_gtfs.py        # Genera la Tabla Analítica Maestra en Parquet
+|   ├── construir_capa_silver.py         # Ensambla la Capa Silver unificada (GTFS + Tráfico + Meteo)
 │   ├── capturar_trafico_madrid.py       # Descarga instantánea de sensores del Ayuntamiento
 │   ├── test_conexion_api.py             # Verifica credenciales y consulta en vivo MobilityLabs
 │   ├── generar_catalogo_dashboard.py    # Genera y sincroniza catálogo Parquet con Hugging Face
@@ -73,7 +75,7 @@ Proyecto_puntualidad_emt/
 │   ├── descargar_historico_hf.py        # Descarga incremental local desde Hugging Face a data/raw/realtime/
 │   └── vigilar_salud_nube.py            # Vigilante de latido D1 con notificaciones de alerta a Telegram
 ├── tests/
-│   └── test_pipeline.py                 # Suite de 34 pruebas unitarias y de integración (pytest)
+│   └── test_pipeline.py                 # Suite de 35 pruebas unitarias y de integración (pytest)
 ├── pyproject.toml                       # Empaquetado PEP 621 y configuración de pytest / ruff
 ├── requirements.txt                     # Dependencias de producción multiplataforma
 ├── requirements-dev.txt                 # Dependencias de testing, cartografía, notebooks y ML
@@ -139,14 +141,15 @@ pip install -r requirements-dev.txt
 
 *(Crea un entorno virtual aislado en Python, lo activa e instala todas las dependencias del proyecto junto con las herramientas de laboratorio y testing. Después, copia `.env.example` a `.env` e introduce tus credenciales de MobilityLabs EMT, Cloudflare y Hugging Face).*
 
-### 2. Ejecución del Pipeline de Limpieza y Tabla Maestra GTFS
+### 2. Ejecución del Pipeline de Limpieza, Tabla Maestra GTFS y Capa Silver
 
 ```powershell
 python -m scripts.pipeline_limpieza
 python -m scripts.construir_maestro_gtfs
+python -m scripts.construir_capa_silver
 ```
 
-*(Valida y sanea las 8 tablas relacionales del catálogo GTFS oficial y las ensambla mediante Polars Lazy en el Golden Dataset estructural `data/processed/maestro_gtfs.parquet` de 49 columnas).*
+*(Valida y sanea las 8 tablas relacionales del catálogo GTFS oficial en `data/processed/maestro_gtfs.parquet` y ensambla la matriz unificada `data/processed/capa_silver.parquet` acoplando sin fuga temporal tráfico IDW `15 min` y meteorología `60 min` con partición cronológica `train` / `val` / `test`).*
 
 ### 3. Ejecución de la Ingesta en Tiempo Real y Sincronización Cloud
 
@@ -171,7 +174,7 @@ python -m scripts.descargar_historico_hf
 pytest
 ```
 
-*(Lanza la suite completa de 34 pruebas unitarias y de integración definida en `tests/test_pipeline.py` aplicando la configuración estándar de `pyproject.toml`).*
+*(Lanza la suite completa de 35 pruebas unitarias y de integración definida en `tests/test_pipeline.py` aplicando la configuración estándar de `pyproject.toml`).*
 
 ---
 
@@ -183,7 +186,7 @@ pytest
   * **Tráfico Municipal (`*/5 * * * *` con conmutación adaptativa `5m / 15m`):** Sondeo ligero directo (`FETCH_5M`) cada 5 minutos del boletín en vivo del Ayuntamiento de Madrid comprimido en **GZIP**; ante bloqueos WAF `403` (Akamai), conmuta automáticamente a **Cloudflare Browser Rendering (`@cloudflare/puppeteer`, modo `BROWSER_15M`)** cada 15 minutos (`96` tomas/día) garantizando cobertura continua 24h dentro de la cuota gratuita diaria y retornando de forma autónoma al modo de 5 minutos en cuanto cesa el filtro.
   * **Meteorología Madrid (`*/15 * * * *`):** Observaciones instrumentales reales de la estación **AEMET OpenData (`3195` Madrid-Retiro)** con respaldo automático europeo mediante **MET Norway (`api.met.no`)** sobre Madrid centro.
 * **Sincronización transaccional (`scripts/sincronizar_desde_cloudflare.py`):** Descarga los registros acumulados desde D1, los anexa deduplicados en `data/raw/realtime/*.parquet` y purga únicamente los IDs ya verificados en disco.
-* **Estado actual — Fase de Recolección Longitudinal (`Noviembre 2026 – Enero 2027`):** El proyecto cuenta con los **4 cuadernos exploratorios dinámicos completados** (`09_EDA_maestro`, `10_EDA_sensores_trafico`, `11_EDA_meteorologia` y `12_EDA_llegadas_emt`) y las funciones de saneamiento en producción (`src/limpieza.py`, `34` tests en verde), manteniendo la campaña activa de adquisición de datos reales 24/7 —con sincronización diaria automática nube-a-local y auditoría criptográfica SHA-256 diaria sobre las 8 tablas operativas GTFS— antes de ensamblar la **Capa *Silver*** y ejecutar el entrenamiento comparativo de los modelos (`1`, `2` y `3`) sobre una muestra libre de sesgo estacional.
+* **Estado actual — Capa *Silver* Construida y Entrenamiento Progresivo de Modelos (`Noviembre 2026 – Enero 2027`):** El proyecto cuenta con los **4 cuadernos exploratorios dinámicos completados** (`09_EDA_maestro`, `10_EDA_sensores_trafico`, `11_EDA_meteorologia` y `12_EDA_llegadas_emt`), las funciones de saneamiento y acoplamiento espacio-temporal en producción (`src/limpieza.py` y `src/utils.py`, `35` tests en verde) y el pipeline automático de ensamblaje de la **Capa *Silver*** (`scripts/construir_capa_silver.py` -> `data/processed/capa_silver.parquet`), iniciando el entrenamiento comparativo de los modelos (`1`, `2` y `3`).
 - **Archivado Autónomo Cloud-to-Cloud (`sincronizar_nube_hf.yml`):** Cada madrugada, un flujo programado en GitHub Actions ejecuta `scripts/archivar_nube_a_hf.py` para extraer de forma transaccional los registros acumulados en D1, optimizar enteros a `Int32` y anexarlos en **Apache Parquet comprimido con ZSTD (nivel 3)** en Hugging Face Datasets (`HerasDuarte/emt-madrid-realtime-data`). Solo tras confirmar la subida se purgan los registros archivados en D1.
 - **Auditoría Independiente del Catálogo GTFS (`auditar_gtfs.yml`):** Un segundo *workflow* diario ejecuta `scripts/auditar_gtfs_nube.py` para verificar los *hashes* SHA-256 de las 8 tablas operativas frente a `datos.emtmadrid.es`, registrar el estado explícito del último intento (`'ok'` / `'error'`) y, si detecta novedades, actualizar los catálogos de Streamlit, regenerar `cloudflare_worker/src/paradas.ts` y redesplegar el Worker mediante `wrangler`.
 - **Descarga Incremental Local:** El módulo `scripts/descargar_historico_hf.py` sincroniza localmente desde Hugging Face únicamente los archivos `.parquet` que aún no existen en `data/raw/realtime/`.
@@ -196,7 +199,7 @@ pytest
 * **Fase 1 — Auditoría Exploratoria (EDA GTFS):** Análisis forense, visualización corporativa, cartografía estática/interactiva (`reports/`) y diccionarios de datos de las 8 tablas GTFS (`notebooks/01` a `08`).
 * **Fase 2 — Ingeniería de Datos Estructural y Tabla Maestra:** Pipeline híbrido (`PyArrow` + `Polars Lazy`), modularización DRY (`src/utils.py`), auditoría relacional (`09_EDA_maestro.ipynb`), generación de `maestro_gtfs.parquet` (49 columnas) y validación dinámica con `pytest`.
 * **Fase 3A — Auditoría Espacial de Tráfico y Orquestación Serverless 24/7:** Ingesta XML del Ayuntamiento de Madrid (`10_EDA_sensores_trafico.ipynb`), motor espacial *IDW* (`src/sensores_trafico.py`), despliegue continuo en **Cloudflare Workers + D1 + Browser Rendering** (`cloudflare_worker/`) y sincronizador seguro a Parquet (`scripts/sincronizar_desde_cloudflare.py`).
-* **Fase 3B — EDAs Dinámicos (`11_EDA_meteorologia.ipynb` y `12_EDA_llegadas_emt.ipynb`) y Saneamiento en Producción:** Auditoría longitudinal de meteorología y tiempos reales de llegada EMT, unificación visual de tablas en los 12 cuadernos, cálculo de variables objetivo de retraso (`emt_exceso_espera_seg`, `emt_desviacion_headway_seg` y `emt_deficit_velocidad_kmh`) cubriendo las 24 horas (incluidos *Búhos* `N*` / `NC*`) y promoción a `src/limpieza.py` (`34` tests unitarios en verde).
+* **Fase 3B — EDAs Dinámicos (`11` y `12`), Limpieza en Producción y Capa *Silver* Unificada:** Auditoría longitudinal de meteorología y llegadas EMT, contrato dual de cuarentena en `limpiar_llegadas_emt_realtime` (`src/limpieza.py`), acoplamientos espacio-temporales sin fuga (`src/utils.py`, `35` tests en verde) y ensamblaje de `data/processed/capa_silver.parquet` (`scripts/construir_capa_silver.py`, `docs/13_capa_silver_Dict.md`) con partición cronológica `train` / `val` / `test`.
 * **Fase 4 — Entrenamiento y Evaluación del Modelo 2 (*Contexto Vial*):** Acoplamiento temporal y espacial de las métricas de `src/sensores_trafico.py` sobre el conjunto experimental y medición de ganancia respecto al Modelo 1.
 * **Fase 5 — Enriquecimiento Meteorológico, Modelo 3 y Evaluación Comparativa:** Integración de variables climáticas de 15 min, entrenamiento del tercer modelo multimodal y auditoría comparativa final (`13_Comparativa_Modelos.ipynb`).
 

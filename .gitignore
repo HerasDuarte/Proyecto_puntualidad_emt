@@ -11,6 +11,7 @@ data/raw/
 data/processed/*.csv
 data/processed/*.parquet
 backups/
+data/quarantine/
 
 # Credenciales y variables de entorno secretas
 .env
