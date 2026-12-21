@@ -67,20 +67,25 @@ Acoplado mediante interpolación espacial inversa a la distancia (`radio <= 500 
 
 ### 🌧️ Bloque 3 — Meteorología y Persistencia Hídrica en Tiempo Real (Incorporado en Modelo 3)
 
-Acoplado desde Madrid-Retiro (AEMET + respaldo *MET Norway*) mediante `join_asof(..., strategy="backward", tolerance="60m")`:
+Acoplado desde Madrid-Retiro (AEMET + respaldo *MET Norway*) mediante `join_asof(..., strategy="backward", tolerance="60m")` (incluyendo **`ts_meteo_utc`** de trazabilidad):
 
 | Columna | Tipo Polars | Descripción de Negocio |
 | :--- | :--- | :--- |
-| **`temperatura_c`** | `pl.Float32` | Temperatura ambiente en grados Celsius. |
-| **`precipitacion_mm`** | `pl.Float32` | Precipitación acumulada en el intervalo de observación (`mm`). |
-| **`viento_kmh`** | `pl.Float32` | Velocidad del viento en `km/h`. |
-| **`humedad_relativa_pct`** | `pl.Float32` | Humedad relativa del aire (`0`–`100 %`). |
-| **`meteo_lluvia_activa`** | `pl.Boolean` | Indicador binario de precipitación activa (`precipitacion_mm > 0`). |
-| **`meteo_suelo_mojado`** | `pl.Boolean` | Indicador de calzada húmeda por lluvia reciente en las últimas 3 horas. |
-| **`meteo_lluvia_acum_1h_mm`** / **`3h_mm`** | `pl.Float32` | Precipitación acumulada deslizante en la última `1` hora y `3` horas (`mm`). |
-| **`meteo_horas_desde_ultima_lluvia`** | `pl.Float32` | Tiempo transcurrido en horas desde el último episodio de lluvia registrado. |
-| **`meteo_intensidad_lluvia_cat`** | `pl.String` | Clasificación operativa de lluvia (`Seco`, `Lluvia_Debil`, `Lluvia_Moderada`, `Lluvia_Fuerte`). |
-| **`meteo_viento_fuerte`** | `pl.Boolean` | Alerta binaria por rachas o viento sostenido elevado. |
-| **`meteo_alerta_termica`** | `pl.String` | Clasificación térmica operativa (`Frio`, `Templado`, `Calor`). |
-| **`meteo_indice_adversidad_vial`** | `pl.Float32` | Índice continuo combinado de adversidad meteorológica sobre la conducción urbana. |
-| **`meteo_confort_termico_c`** | `pl.Float32` | Temperatura aparente percibida combinando temperatura, humedad y viento. |
+| **`temperatura_c`** | `pl.Float32` | Temperatura ambiente en grados Celsius (`-25,0` a `55,0 °C`). |
+| **`sensacion_termica_c`** | `pl.Float32` | Temperatura aparente percibida en grados Celsius (`-35,0` a `60,0 °C`). |
+| **`humedad_relativa_pct`** | `pl.Float32` | Humedad relativa del aire (`0,0`–`100,0 %`). |
+| **`precipitacion_mm`** | `pl.Float32` | Precipitación total registrada en el intervalo de observación (`mm`). |
+| **`lluvia_mm`** | `pl.Float32` | Fracción líquida de precipitación registrada en el intervalo (`mm`). |
+| **`nevadas_cm`** | `pl.Float32` | Espesor de nieve registrado en el intervalo (`cm`). |
+| **`visibilidad_m`** | `pl.Float32` | Distancia de visibilidad horizontal en metros (`>= 0 m`). |
+| **`viento_velocidad_kmh`** | `pl.Float32` | Velocidad media sostenida del viento en `km/h`. |
+| **`viento_rachas_kmh`** | `pl.Float32` | Velocidad máxima de racha de viento registrada en `km/h`. |
+| **`meteo_es_lluvia`** | `pl.Int8` | Indicador binario de precipitación activa (`1` si `precipitacion_mm > 0`, `0` en caso contrario). |
+| **`meteo_regimen_lluvia`** | `pl.String` | Clasificación operativa de intensidad pluviométrica (`Seco`, `Llovizna_Debil`, `Lluvia_Moderada`, `Lluvia_Intensa`). |
+| **`meteo_precip_acum_1h_mm`** | `pl.Float32` | Precipitación acumulada deslizante en la última hora (`4` intervalos de 15 min, `mm`). |
+| **`meteo_delta_temp_1h`** | `pl.Float32` | Variación térmica experimentada respecto a `1` hora antes (`°C`). |
+| **`meteo_regimen_termico`** | `pl.String` | Clasificación térmica operativa (`Frio_Intenso`, `Fresco`, `Confort`, `Calor`). |
+| **`meteo_baja_visibilidad`** | `pl.Int8` | Indicador binario de visibilidad reducida (`1` si `visibilidad_m < 5000 m`). |
+| **`meteo_alerta_viento`** | `pl.Int8` | Indicador binario de viento fuerte o rachas elevadas (`>= 20 km/h` o rachas `>= 35 km/h`). |
+| **`meteo_calzada_mojada`** | `pl.Int8` | Indicador de pavimento húmedo por precipitación acumulada reciente (`meteo_precip_acum_1h_mm >= 0,05 mm`). |
+| **`meteo_indice_adversidad`** | `pl.Float32` | Índice compuesto continuo de adversidad meteorológica sobre la conducción urbana. |

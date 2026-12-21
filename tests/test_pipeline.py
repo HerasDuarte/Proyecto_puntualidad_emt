@@ -1311,9 +1311,10 @@ def test_acoplamiento_y_particion_capa_silver():
             ),
             "temperatura_c": (8.5, 14.0),
             "precipitacion_mm": (1.2, 0.0),
-            "meteo_lluvia_activa": (True, False),
+            "meteo_es_lluvia": (1, 0),
         }
     )
+
 
     res = acoplar_trafico_idw_temporal(df_emt, df_maestro, df_trafico, radio_m=500.0, tolerancia="15m")
     res = acoplar_meteorologia_temporal(res, df_meteo, tolerancia="60m")
@@ -1325,7 +1326,7 @@ def test_acoplamiento_y_particion_capa_silver():
     assert filas[0]["trafico_n_sensores_radio"] == 2
     assert 70.0 < filas[0]["trafico_carga_entorno"] < 80.0
     assert abs(filas[0]["temperatura_c"] - 8.5) < 1e-4
-    assert filas[0]["meteo_lluvia_activa"] is True
+    assert filas[0]["meteo_es_lluvia"] == 1
 
     # Fila 1 (09:30): tanto tráfico (08:05 -> 85 min) como meteo (07:45 -> 105 min) superan tolerancia -> None
     assert filas[1]["trafico_carga_entorno"] is None
@@ -1384,19 +1385,24 @@ def test_preparar_y_entrenar_modelos():
             "trafico_presion_entorno": cargas * 1.2,
             "trafico_nivel_servicio_max": np.ones(n, dtype=np.int8),
             "temperatura_c": np.full(n, 11.0, dtype=np.float32),
-            "precipitacion_mm": lluvia,
-            "viento_kmh": np.full(n, 10.0, dtype=np.float32),
+            "sensacion_termica_c": np.full(n, 10.5, dtype=np.float32),
             "humedad_relativa_pct": np.full(n, 65.0, dtype=np.float32),
-            "meteo_lluvia_acum_1h_mm": lluvia,
-            "meteo_lluvia_acum_3h_mm": lluvia,
-            "meteo_horas_desde_ultima_lluvia": np.full(n, 1.0, dtype=np.float32),
-            "meteo_indice_adversidad_vial": lluvia * 2.0,
-            "meteo_confort_termico_c": np.full(n, 10.5, dtype=np.float32),
-            "meteo_lluvia_activa": lluvia > 0,
-            "meteo_suelo_mojado": lluvia > 0,
-            "meteo_viento_fuerte": [False] * n,
-            "meteo_intensidad_lluvia_cat": np.where(lluvia > 0, "Lluvia_Debil", "Seco"),
-            "meteo_alerta_termica": ["Templado"] * n,
+            "precipitacion_mm": lluvia,
+            "lluvia_mm": lluvia,
+            "nevadas_cm": np.zeros(n, dtype=np.float32),
+            "visibilidad_m": np.full(n, 10000.0, dtype=np.float32),
+            "viento_velocidad_kmh": np.full(n, 10.0, dtype=np.float32),
+            "viento_rachas_kmh": np.full(n, 18.0, dtype=np.float32),
+            "meteo_precip_acum_1h_mm": lluvia,
+            "meteo_delta_temp_1h": np.zeros(n, dtype=np.float32),
+            "meteo_indice_adversidad": lluvia * 2.0,
+            "meteo_es_lluvia": (lluvia > 0).astype(np.int8),
+            "meteo_baja_visibilidad": np.zeros(n, dtype=np.int8),
+            "meteo_alerta_viento": np.zeros(n, dtype=np.int8),
+            "meteo_calzada_mojada": (lluvia > 0).astype(np.int8),
+            "meteo_regimen_lluvia": np.where(lluvia > 0, "Llovizna_Debil", "Seco"),
+            "meteo_regimen_termico": ["Fresco"] * n,
+
         }
     )
 

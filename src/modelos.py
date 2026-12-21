@@ -77,25 +77,29 @@ FEATURES_NUM_NIVEL_2: list[str] = [
 # Predictores añadidos Nivel 3: Meteorología y persistencia hídrica (Madrid-Retiro)
 FEATURES_NUM_NIVEL_3: list[str] = [
     "temperatura_c",
-    "precipitacion_mm",
-    "viento_kmh",
+    "sensacion_termica_c",
     "humedad_relativa_pct",
-    "meteo_lluvia_acum_1h_mm",
-    "meteo_lluvia_acum_3h_mm",
-    "meteo_horas_desde_ultima_lluvia",
-    "meteo_indice_adversidad_vial",
-    "meteo_confort_termico_c",
+    "precipitacion_mm",
+    "lluvia_mm",
+    "nevadas_cm",
+    "visibilidad_m",
+    "viento_velocidad_kmh",
+    "viento_rachas_kmh",
+    "meteo_precip_acum_1h_mm",
+    "meteo_delta_temp_1h",
+    "meteo_indice_adversidad",
 ]
 
 FEATURES_BOOL_NIVEL_3: list[str] = [
-    "meteo_lluvia_activa",
-    "meteo_suelo_mojado",
-    "meteo_viento_fuerte",
+    "meteo_es_lluvia",
+    "meteo_baja_visibilidad",
+    "meteo_alerta_viento",
+    "meteo_calzada_mojada",
 ]
 
 FEATURES_CAT_NIVEL_3: list[str] = [
-    "meteo_intensidad_lluvia_cat",
-    "meteo_alerta_termica",
+    "meteo_regimen_lluvia",
+    "meteo_regimen_termico",
 ]
 
 ESQUEMA_NIVELES: dict[str, dict[str, list[str]]] = {
@@ -184,14 +188,19 @@ def preparar_matriz_modelado(
     def _extraer_split(nombre_split: str) -> tuple[pd.DataFrame, np.ndarray]:
         sub = df_valido.filter(pl.col("split_temporal") == nombre_split)
         X_pd = sub.select(todas_features).to_pandas()
-        for c in cols_cat:
-            X_pd[c] = X_pd[c].astype("category")
         y_arr = sub[target].to_numpy().astype(np.float32)
         return X_pd, y_arr
 
     X_train, y_train = _extraer_split("train")
     X_val, y_val = _extraer_split("val")
     X_test, y_test = _extraer_split("test")
+
+    for c in cols_cat:
+        categorias_train = sorted(X_train[c].dropna().unique().tolist())
+        cat_dtype = pd.CategoricalDtype(categories=categorias_train, ordered=False)
+        X_train[c] = X_train[c].astype(cat_dtype)
+        X_val[c] = X_val[c].astype(cat_dtype)
+        X_test[c] = X_test[c].astype(cat_dtype)
 
     return DatasetParticionado(
         nivel=nivel,
