@@ -1333,3 +1333,80 @@ def test_acoplamiento_y_particion_capa_silver():
 
     # Partición cronológica estricta por días completos
     assert [f["split_temporal"] for f in filas] == ["train", "train", "val", "test"]
+
+
+def test_preparar_y_entrenar_modelos():
+    import numpy as np
+    import polars as pl
+
+    from src.modelos import (
+        entrenar_y_comparar_candidatos,
+        preparar_matriz_modelado,
+        tabla_resumen_resultados,
+    )
+
+    rng = np.random.default_rng(42)
+    n = 240
+    splits = ["train"] * 160 + ["val"] * 40 + ["test"] * 40
+    distancias = rng.uniform(50.0, 2500.0, size=n).astype(np.float32)
+    cargas = rng.uniform(5.0, 95.0, size=n).astype(np.float32)
+    lluvia = rng.choice([0.0, 2.5], size=n, p=[0.8, 0.2]).astype(np.float32)
+    target_sim = (0.12 * distancias + 1.8 * cargas + 25.0 * lluvia + rng.normal(0, 15.0, size=n)).astype(np.float32)
+
+    df_silver_mock = pl.DataFrame(
+        {
+            "split_temporal": splits,
+            "emt_exceso_espera_seg": target_sim,
+            "is_head": [False] * n,
+            "hora_decimal_madrid": rng.uniform(6.0, 23.0, size=n).astype(np.float32),
+            "hora_seno": rng.uniform(-1.0, 1.0, size=n).astype(np.float32),
+            "hora_coseno": rng.uniform(-1.0, 1.0, size=n).astype(np.float32),
+            "emt_headway_teorico_seg": np.full(n, 600.0, dtype=np.float32),
+            "emt_orden_arribo_linea": np.ones(n, dtype=np.int8),
+            "distance_bus_m": distancias,
+            "gtfs_distancia_centro_km0_m": rng.uniform(500.0, 8000.0, size=n).astype(np.float32),
+            "gtfs_saturacion_marquesina_15min": rng.uniform(1.0, 12.0, size=n).astype(np.float32),
+            "gtfs_friccion_acumulada_m30": rng.uniform(0.0, 5.0, size=n).astype(np.float32),
+            "gtfs_indice_sinuosidad": rng.uniform(1.0, 1.6, size=n).astype(np.float32),
+            "gtfs_hub_conectividad_parada": rng.integers(1, 10, size=n, dtype=np.int16),
+            "gtfs_velocidad_teorica_kmh": np.full(n, 13.0, dtype=np.float32),
+            "es_fin_de_semana": [False] * n,
+            "gtfs_en_alta_densidad_m30": [True] * n,
+            "gtfs_es_cabecera_terminal": [False] * n,
+            "line": rng.choice(["001", "027", "C1"], size=n),
+            "tipo_jornada": ["LABORABLE"] * n,
+            "trafico_n_sensores_radio": np.full(n, 5, dtype=np.int16),
+            "trafico_dist_sensor_cercano_m": np.full(n, 120.0, dtype=np.float32),
+            "trafico_carga_entorno": cargas,
+            "trafico_ocupacion_entorno": cargas * 0.6,
+            "trafico_intensidad_entorno": cargas * 15.0,
+            "trafico_friccion_entorno": cargas * 0.05,
+            "trafico_presion_entorno": cargas * 1.2,
+            "trafico_nivel_servicio_max": np.ones(n, dtype=np.int8),
+            "temperatura_c": np.full(n, 11.0, dtype=np.float32),
+            "precipitacion_mm": lluvia,
+            "viento_kmh": np.full(n, 10.0, dtype=np.float32),
+            "humedad_relativa_pct": np.full(n, 65.0, dtype=np.float32),
+            "meteo_lluvia_acum_1h_mm": lluvia,
+            "meteo_lluvia_acum_3h_mm": lluvia,
+            "meteo_horas_desde_ultima_lluvia": np.full(n, 1.0, dtype=np.float32),
+            "meteo_indice_adversidad_vial": lluvia * 2.0,
+            "meteo_confort_termico_c": np.full(n, 10.5, dtype=np.float32),
+            "meteo_lluvia_activa": lluvia > 0,
+            "meteo_suelo_mojado": lluvia > 0,
+            "meteo_viento_fuerte": [False] * n,
+            "meteo_intensidad_lluvia_cat": np.where(lluvia > 0, "Lluvia_Debil", "Seco"),
+            "meteo_alerta_termica": ["Templado"] * n,
+        }
+    )
+
+    dataset = preparar_matriz_modelado(df_silver_mock, target="emt_exceso_espera_seg", nivel="nivel_3_meteo")
+    assert len(dataset.y_train) == 156 or len(dataset.y_train) > 140
+    assert len(dataset.y_val) == 40
+    assert len(dataset.y_test) == 40
+
+    resultados, ganador = entrenar_y_comparar_candidatos(dataset, random_state=42, incluir_random_forest=False)
+    df_res = tabla_resumen_resultados(resultados)
+    assert len(resultados) == 3
+    assert ganador.r2_test > 0.75
+    assert {"Nivel", "Target", "Algoritmo", "MAE_Test_seg", "R2_Test"}.issubset(set(df_res.columns))
