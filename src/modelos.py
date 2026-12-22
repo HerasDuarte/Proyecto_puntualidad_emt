@@ -16,18 +16,10 @@ from pathlib import Path
 from typing import Any
 
 import joblib
-import lightgbm as lgb
 import numpy as np
 import pandas as pd
 import polars as pl
-import xgboost as xgb
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OrdinalEncoder, StandardScaler
 
 logger = logging.getLogger(__name__)
 
@@ -249,8 +241,12 @@ def calcular_metricas_regresion(y_real: np.ndarray, y_pred: np.ndarray) -> dict[
     }
 
 
-def _construir_preprocesador_sklearn(columnas_num: list[str], columnas_cat: list[str]) -> ColumnTransformer:
+def _construir_preprocesador_sklearn(columnas_num: list[str], columnas_cat: list[str]) -> Any:
     """Preprocesador sin fuga de datos para modelos clásicos de scikit-learn (Ridge y Random Forest)."""
+    from sklearn.compose import ColumnTransformer
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OrdinalEncoder, StandardScaler
     pipe_num = Pipeline(
         steps=[
             ("imputer", SimpleImputer(strategy="median")),
@@ -282,6 +278,13 @@ def entrenar_y_comparar_candidatos(
     selecciona el ganador según menor MAE en dataset.X_val / y_val (evitando fuga sobre test)
     y reporta las métricas finales sobre dataset.X_test / y_test.
     """
+
+    import lightgbm as lgb
+    import xgboost as xgb
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.linear_model import Ridge
+    from sklearn.pipeline import Pipeline
+
     resultados: list[ResultadoModelo] = []
 
     # 1. Baseline Lineal Regularizado (Ridge)

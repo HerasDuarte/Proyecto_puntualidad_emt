@@ -229,7 +229,10 @@ def obtener_modelo_ml(
     ruta = ROOT_DIR / "models" / nombre_archivo
     if not ruta.exists():
         return None
-    return cargar_artefacto_modelo(ruta)
+    try:
+        return cargar_artefacto_modelo(ruta)
+    except Exception:
+        return None
 
 def configurar_layout_mapa(
     fig: go.Figure,

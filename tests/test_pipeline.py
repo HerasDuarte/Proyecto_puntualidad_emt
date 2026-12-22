@@ -1423,6 +1423,7 @@ def test_inferencia_y_alternativas_ml(tmp_path):
 
     import joblib
     import pandas as pd
+    from sklearn.dummy import DummyRegressor
 
     from src.modelos import (
         buscar_alternativas_en_vivo,
@@ -1434,19 +1435,17 @@ def test_inferencia_y_alternativas_ml(tmp_path):
     if ruta_modelo_real.exists():
         artefacto = cargar_artefacto_modelo(ruta_modelo_real)
     else:
-
-        class _DummyReg:
-            def predict(self, X):
-                return [45.0] * len(X)
-
+        reg_dummy = DummyRegressor(strategy="constant", constant=45.0)
+        reg_dummy.fit([[10.0, 500.0]], [45.0])
         artefacto = {
             "columnas_num": ["hora_decimal_madrid", "distance_bus_m"],
             "columnas_cat": ["line", "tipo_jornada"],
-            "modelo": _DummyReg(),
+            "modelo": reg_dummy,
         }
         ruta_tmp = tmp_path / "dummy.joblib"
         joblib.dump(artefacto, ruta_tmp)
         artefacto = cargar_artefacto_modelo(ruta_tmp)
+
 
     pred = predecir_exceso_espera_punto(
         artefacto,
