@@ -225,8 +225,9 @@ def cargar_historial_gtfs() -> tuple[list[dict[str, Any]], str]:
 @st.cache_resource(show_spinner="Cargando modelo predictivo LightGBM...")
 def obtener_modelo_ml(
     nombre_archivo: str = "nivel_3_meteo_emt_exceso_espera_seg.joblib",
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     ruta = ROOT_DIR / "models" / nombre_archivo
+    return cargar_artefacto_modelo(ruta)
     if not ruta.exists():
         return None
     try:
@@ -1209,14 +1210,17 @@ with tab_ml:
         "de llegada calculada por nuestro modelo ganador LightGBM (GTFS + Tráfico IDW + Meteorología)."
     )
 
-    artefacto_ml = obtener_modelo_ml("nivel_3_meteo_emt_exceso_espera_seg.joblib")
+    try:
+        artefacto_ml = obtener_modelo_ml("nivel_3_meteo_emt_exceso_espera_seg.joblib")
+        error_modelo_ml = None
+    except Exception as exc_mod:
+        artefacto_ml = None
+        error_modelo_ml = str(exc_mod)
 
-    if artefacto_ml is None:
-        st.warning(
-            "No se encontró el modelo entrenado en `models/`. "
-            "Ejecuta `python scripts/entrenar_modelos.py` para generarlo."
-        )
+    if error_modelo_ml:
+        st.error(f"No se pudo cargar el modelo predictivo: {error_modelo_ml}")
     elif error_catalogo:
+
         st.info("Carga el catálogo GTFS para habilitar la predicción sobre parada y línea.")
     else:
         opciones_paradas_ml = [
