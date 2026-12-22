@@ -1489,11 +1489,18 @@ with tab_ml:
                 tmp_p["line_norm"] = tmp_p["line"].astype(str).str.strip().str.upper().apply(
                     lambda x: x.zfill(3) if x.isdigit() else x
                 )
-                df_buses_parada = (
-                    tmp_p[(tmp_p["line_norm"] == linea_ml_norm) & (tmp_p["estimate_arrive_sec"].between(1, 7200))]
+                df_activos_stop = (
+                    tmp_p[tmp_p["estimate_arrive_sec"].between(1, 7200)]
                     .drop_duplicates(subset=["line_norm", "bus_id", "estimate_arrive_sec"])
                     .sort_values("estimate_arrive_sec")
                 )
+                df_buses_parada = df_activos_stop[df_activos_stop["line_norm"] == linea_ml_norm]
+                if df_buses_parada.empty and not df_activos_stop.empty:
+                    st.info(
+                        f"La **Línea {linea_ml_norm}** no tiene autobuses en ruta ahora mismo hacia esta parada, "
+                        "pero sí hay vehículos activos en otras líneas de esta misma marquesina:"
+                    )
+                    df_buses_parada = df_activos_stop
 
             if not df_buses_parada.empty:
                 subtitulo_dest = f" → bajada en **{stop_ml_dest}**" if stop_ml_dest else ""
