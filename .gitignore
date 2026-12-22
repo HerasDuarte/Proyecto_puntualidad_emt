@@ -57,3 +57,6 @@ data/processed/catalogo_dashboard/
 
 docs/handoff_contexto.md
 
+!models/*.joblib
+
+
