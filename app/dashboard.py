@@ -1494,6 +1494,7 @@ with tab_ml:
                     .drop_duplicates(subset=["line_norm", "bus_id", "estimate_arrive_sec"])
                     .sort_values("estimate_arrive_sec")
                 )
+                mostrando_otras_lineas = False
                 df_buses_parada = df_activos_stop[df_activos_stop["line_norm"] == linea_ml_norm]
                 if df_buses_parada.empty and not df_activos_stop.empty:
                     st.info(
@@ -1501,12 +1502,19 @@ with tab_ml:
                         "pero sí hay vehículos activos en otras líneas de esta misma marquesina:"
                     )
                     df_buses_parada = df_activos_stop
+                    mostrando_otras_lineas = True
 
             if not df_buses_parada.empty:
-                subtitulo_dest = f" → bajada en **{stop_ml_dest}**" if stop_ml_dest else ""
-                st.markdown(
-                    f"#### 🚏 Próximos autobuses de la Línea {linea_ml_norm} en Parada {stop_ml_orig} ({fila_parada_ml['stop_name']}){subtitulo_dest}"
-                )
+                if mostrando_otras_lineas:
+                    st.markdown(
+                        f"#### 🚏 Próximos autobuses activos en Parada {stop_ml_orig} ({fila_parada_ml['stop_name']})"
+                    )
+                else:
+                    subtitulo_dest = f" → bajada en **{stop_ml_dest}**" if stop_ml_dest else ""
+                    st.markdown(
+                        f"#### 🚏 Próximos autobuses de la Línea {linea_ml_norm} en Parada {stop_ml_orig} ({fila_parada_ml['stop_name']}){subtitulo_dest}"
+                    )
+
                 df_pred_directa = _evaluar_buses_reales(df_buses_parada.head(6))
 
                 cols_cards = st.columns(min(3, len(df_pred_directa)))
