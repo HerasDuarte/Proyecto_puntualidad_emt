@@ -41,7 +41,9 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
 > * **Cuadernos Narrativos de Modelado (`13`–`15`) y Alineación Multimodal Completa (`21/12/2026`):**
 >   * *Alineación de Variables Meteorológicas (`src/utils.py`, `src/modelos.py`, `docs/13_capa_silver_Dict.md`, `tests/test_pipeline.py`):* Sincronizadas las `18` variables meteorológicas y de persistencia hídrica (`limpiar_meteorologia_realtime`), consolidando `data/processed/capa_silver.parquet` con **`63` columnas** (`390.821` filas) y fijando `CategoricalDtype` compartido en `preparar_matriz_modelado` para categorías no vistas entre `train` y `test` (`36` tests unitarios en verde sin warnings).
 >   * *Cuadernos de Experimentación y Portafolio (`notebooks/13_Modelo_1_Baseline_GTFS.ipynb`, `14_Modelo_2_GTFS_Trafico.ipynb`, `15_Modelo_3_GTFS_Trafico_Meteo.ipynb`):* Construidos los 3 cuadernos dinámicos con comparativas de algoritmos (*Ridge*, *Random Forest*, *LightGBM*, *XGBoost*), diagnóstico de calibración, sensibilidad a congestión vial (M-30), respuesta bajo adversidad hídrica, análisis de residuos e importancia de variables en paleta corporativa EMT Madrid (`#005596`, `#E30613`, `#009639`).
-
+> * **Despliegue de Predicción ML en Tiempo Real en Streamlit y Suite de `37` Tests (`22/12/2026`):**
+>   * *Inferencia en Vivo y Alternativas Inteligentes (`src/modelos.py` + `app/dashboard.py`):* Implementadas `cargar_artefacto_modelo`, `predecir_exceso_espera_punto` y `buscar_alternativas_en_vivo` (con soporte explícito para líneas nocturnas `N*`/`NC*`, Exprés Aeropuerto 24h `203` y Servicios Especiales `SE*`) e integrada la pestaña **🎯 Predicción ML en Tiempo Real** en `app/dashboard.py` con consulta bajo demanda a `/api/parada`, refresco instantáneo de cuota (`cargar_datos_en_vivo.clear()` + `st.rerun()`) y entorno vial IDW en vivo (`df_traf_global`).
+>   * *Pruebas Automatizadas (`tests/test_pipeline.py`):* Añadido `test_inferencia_y_alternativas_ml`, alcanzando **`37` tests unitarios y de integración en verde (`pytest`)** sin warnings.
 
 
 ## 📊 Hoja de Trabajo Técnica (Fases 3 a 5)
@@ -82,5 +84,8 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
   - Implementados `src/modelos.py` y `scripts/entrenar_modelos.py`, evaluando *Ridge*, *Random Forest*, *LightGBM* y *XGBoost* sobre la partición cronológica `train` / `val` / `test` de `capa_silver.parquet` para los 3 niveles (`GTFS`, `GTFS + Tráfico IDW`, `GTFS + Tráfico + Meteo`), serializando los modelos ganadores en `models/` y validando con `36` tests unitarios en verde.
 - [x] **Cuadernos Narrativos de Modelado (`13_Modelo_1_Baseline_GTFS.ipynb`, `14_Modelo_2_GTFS_Trafico.ipynb`, `15_Modelo_3_GTFS_Trafico_Meteo.ipynb` — `21/12/2026`):**
   - Completados los 3 cuadernos dinámicos de experimentación y portafolio importando `src/modelos.py`, alineadas las 63 columnas de `capa_silver.parquet` y persistidas las visualizaciones comparativas, residuos e importancia de variables en paleta corporativa EMT.
-- [ ] **Integración Predictiva en Producción (`app/dashboard.py`):**
-  - Conectar los artefactos serializados de `models/` en la aplicación Streamlit para estimar en tiempo real el retraso esperado en parada junto con los datos en vivo de D1.
+- [x] **Integración Predictiva en Producción (`app/dashboard.py` — `22/12/2026`):**
+  - Conectado el modelo ganador serializado (`models/nivel_3_meteo_emt_exceso_espera_seg.joblib`) en la pestaña **🎯 Predicción ML en Tiempo Real** de `app/dashboard.py` con selectores encadenados (`Parada subida` → `Línea` → `Parada bajada`), contexto en vivo (tráfico IDW + meteorología) y búsqueda de alternativas por régimen diurno/nocturno/24h (`37` tests en verde).
+- [ ] **Aprendizaje Continuo 24/7 y Reentrenamiento Periódico (`MLOps`):**
+  - Mantener activa la ingesta *serverless* 24/7 en Cloudflare + Hugging Face y ejecutar ciclos periódicos de reentrenamiento (`scripts/construir_capa_silver.py` + `scripts/entrenar_modelos.py`) incorporando nuevas condiciones estacionales y meteorológicas.
+

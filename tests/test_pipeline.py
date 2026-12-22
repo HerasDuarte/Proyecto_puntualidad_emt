@@ -1416,3 +1416,108 @@ def test_preparar_y_entrenar_modelos():
     assert len(resultados) == 3
     assert ganador.r2_test > 0.75
     assert {"Nivel", "Target", "Algoritmo", "MAE_Test_seg", "R2_Test"}.issubset(set(df_res.columns))
+
+
+def test_inferencia_y_alternativas_ml(tmp_path):
+    from pathlib import Path
+
+    import joblib
+    import pandas as pd
+
+    from src.modelos import (
+        buscar_alternativas_en_vivo,
+        cargar_artefacto_modelo,
+        predecir_exceso_espera_punto,
+    )
+
+    ruta_modelo_real = Path("models/nivel_3_meteo_emt_exceso_espera_seg.joblib")
+    if ruta_modelo_real.exists():
+        artefacto = cargar_artefacto_modelo(ruta_modelo_real)
+    else:
+
+        class _DummyReg:
+            def predict(self, X):
+                return [45.0] * len(X)
+
+        artefacto = {
+            "columnas_num": ["hora_decimal_madrid", "distance_bus_m"],
+            "columnas_cat": ["line", "tipo_jornada"],
+            "modelo": _DummyReg(),
+        }
+        ruta_tmp = tmp_path / "dummy.joblib"
+        joblib.dump(artefacto, ruta_tmp)
+        artefacto = cargar_artefacto_modelo(ruta_tmp)
+
+    pred = predecir_exceso_espera_punto(
+        artefacto,
+        line="23",
+        tipo_jornada="LABORABLE",
+        hora_decimal_madrid=21.5,
+        headway_teorico_seg=600.0,
+        distance_bus_m=950.0,
+        distancia_centro_km0_m=2800.0,
+        en_alta_densidad_m30=True,
+        hub_conectividad_parada=2,
+        trafico_carga_entorno=28.0,
+        trafico_n_sensores_radio=15,
+        trafico_dist_sensor_cercano_m=120.0,
+        temperatura_c=8.5,
+        humedad_relativa_pct=65.0,
+        precipitacion_mm=0.0,
+        viento_velocidad_kmh=6.0,
+    )
+    assert "exceso_espera_seg" in pred
+    assert "espera_total_pred_min" in pred
+    assert pred["espera_total_pred_min"] >= 0.0
+
+    # Validar búsqueda de alternativas origen -> destino y filtro 24h (línea 203)
+    df_paradas_mock = pd.DataFrame(
+        {
+            "stop_id": ("923", "924", "546"),
+            "stop_name": ("Puente Praga", "Antonio López", "La Latina"),
+            "stop_lat": (40.3945, 40.3958, 40.4115),
+            "stop_lon": (-3.7025, -3.7010, -3.7085),
+        }
+    )
+    df_rec_mock = pd.DataFrame(
+        {
+            "line": ("035", "035", "203", "203"),
+            "direction": (1, 1, 1, 1),
+            "stop_id": ("924", "546", "924", "546"),
+            "stop_sequence": (5, 14, 4, 12),
+        }
+    )
+    df_vivas_mock = pd.DataFrame(
+        {
+            "stop_id": ("924", "924"),
+            "line": ("35", "203"),
+            "destination": ("PLAZA MAYOR", "ATOCHA"),
+            "estimate_arrive_sec": (240, 420),
+            "distance_bus_m": (650, 1100),
+        }
+    )
+
+    modo_dia, df_alt_dia = buscar_alternativas_en_vivo(
+        stop_origen_id="923",
+        stop_dest_id="546",
+        df_paradas=df_paradas_mock,
+        df_lineas_paradas=df_rec_mock,
+        df_llegadas_vivas=df_vivas_mock,
+        es_horario_nocturno=False,
+        radio_caminata_m=800.0,
+    )
+    assert modo_dia == "con_destino"
+    assert not df_alt_dia.empty
+    assert "nombre_bajada" in df_alt_dia.columns
+
+    modo_noche, df_alt_noche = buscar_alternativas_en_vivo(
+        stop_origen_id="923",
+        stop_dest_id="546",
+        df_paradas=df_paradas_mock,
+        df_lineas_paradas=df_rec_mock,
+        df_llegadas_vivas=df_vivas_mock,
+        es_horario_nocturno=True,
+        radio_caminata_m=800.0,
+    )
+    assert modo_noche == "con_destino"
+    assert list(df_alt_noche["line_norm"]) == ["203"]

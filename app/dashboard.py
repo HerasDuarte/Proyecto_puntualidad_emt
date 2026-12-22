@@ -25,6 +25,11 @@ from src.config import (  # noqa: E402
     RUTA_HISTORIAL_GTFS_HF,
     RUTA_HISTORIAL_GTFS_LOCAL,
 )
+from src.modelos import (  # noqa: E402
+    buscar_alternativas_en_vivo,
+    cargar_artefacto_modelo,
+    predecir_exceso_espera_punto,
+)
 from src.utils import (  # noqa: E402
     HEADERS_HTTP_PROYECTO,
     calcular_distancia_haversine,
@@ -83,10 +88,17 @@ st.markdown(
     div[data-testid="stMetricValue"] {
         font-size: 1.35rem !important;
     }
+    .stTabs button[data-baseweb="tab"] p {
+        text-transform: none !important;
+        font-variant: normal !important;
+    }
+
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+st.markdown('<script>document.documentElement.setAttribute("translate", "no");</script>', unsafe_allow_html=True)
 
 def obtener_config_hf() -> tuple[str, str | None]:
     """Obtiene dataset ID y token de Hugging Face desde entorno o secrets."""
@@ -209,6 +221,15 @@ def cargar_historial_gtfs() -> tuple[list[dict[str, Any]], str]:
             )
         return [], "Sin registros todavía"
 
+
+@st.cache_resource(show_spinner="Cargando modelo predictivo LightGBM...")
+def obtener_modelo_ml(
+    nombre_archivo: str = "nivel_3_meteo_emt_exceso_espera_seg.joblib",
+) -> dict[str, Any] | None:
+    ruta = ROOT_DIR / "models" / nombre_archivo
+    if not ruta.exists():
+        return None
+    return cargar_artefacto_modelo(ruta)
 
 def configurar_layout_mapa(
     fig: go.Figure,
@@ -383,13 +404,15 @@ with col_boton:
         st.cache_data.clear()
         st.rerun()
 
-tab_viajero, tab_trafico, tab_salud = st.tabs(
+tab_viajero, tab_trafico, tab_ml, tab_salud = st.tabs(
     (
         "🚌 Tu Parada y Línea (Tiempo Real)",
         "🚦 Tráfico en Vivo (Madrid)",
+        "🎯 Predicción ML en Tiempo Real",
         "🛠️ Salud del Sistema y Auditoría GTFS",
     )
 )
+
 
 # --- Pestaña 1: Experiencia útil para el viajero EMT ---
 with tab_viajero:
@@ -451,6 +474,8 @@ with tab_viajero:
                     st.session_state["ultima_parada_resp"] = (
                         consultar_parada_en_vivo(URL_API_PARADA, stop_sel)
                     )
+                    cargar_datos_en_vivo.clear()
+                    st.rerun()
                 except Exception as exc:
                     st.error(f"Error al consultar la parada ({exc}).")
 
@@ -1170,7 +1195,352 @@ with tab_trafico:
         )
         st.dataframe(top_traf, use_container_width=True, hide_index=True)
 
-# --- Pestaña 3: Salud del Sistema y Auditoría GTFS ---
+# --- Pestaña 3: Predicción ML en Tiempo Real ---
+with tab_ml:
+    st.markdown(
+        '<h3 translate="no" style="margin-bottom:0.2rem;">🎯 Predicción de Llegadas en Tiempo Real (IA)</h3>',
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Comparativa en directo entre la estimación oficial de marquesina EMT y la predicción "
+        "de llegada calculada por nuestro modelo ganador LightGBM (GTFS + Tráfico IDW + Meteorología)."
+    )
+
+    artefacto_ml = obtener_modelo_ml("nivel_3_meteo_emt_exceso_espera_seg.joblib")
+
+    if artefacto_ml is None:
+        st.warning(
+            "No se encontró el modelo entrenado en `models/`. "
+            "Ejecuta `python scripts/entrenar_modelos.py` para generarlo."
+        )
+    elif error_catalogo:
+        st.info("Carga el catálogo GTFS para habilitar la predicción sobre parada y línea.")
+    else:
+        opciones_paradas_ml = [
+            f"{row_p['stop_id']} — {row_p['stop_name']} (Líneas: {row_p.get('lineas', '-')})"
+            for _, row_p in df_paradas.iterrows()
+        ]
+        idx_def_ml = 0
+        for i_p, etq_p in enumerate(opciones_paradas_ml):
+            if etq_p.startswith("923 "):
+                idx_def_ml = i_p
+                break
+
+        col_sel_ml1, col_sel_ml2, col_sel_ml3 = st.columns((1.3, 0.8, 1.3))
+        with col_sel_ml1:
+            etiqueta_ml_orig = st.selectbox(
+                "1. Parada de subida (origen):",
+                options=opciones_paradas_ml,
+                index=idx_def_ml,
+                key="ml_select_origen",
+            )
+        stop_ml_orig = etiqueta_ml_orig.split(" — ")[0].strip().upper()
+        fila_parada_ml = df_paradas[df_paradas["stop_id"] == stop_ml_orig].iloc[0]
+
+        lineas_disp_ml = [
+            x.strip().upper()
+            for x in str(fila_parada_ml.get("lineas", "")).split(",")
+            if x.strip()
+        ] or ["001"]
+
+        with col_sel_ml2:
+            linea_ml_sel = st.selectbox(
+                "2. Línea EMT:",
+                options=lineas_disp_ml,
+                index=0,
+                key="ml_select_linea",
+            )
+        linea_ml_norm = linea_ml_sel.zfill(3) if linea_ml_sel.isdigit() else linea_ml_sel
+
+        # Filtrar paradas posteriores de esa línea desde stop_ml_orig hasta cabecera final
+        opciones_bajada_ml = ["(Cualquier destino de la línea)"]
+        if not df_recorridos.empty:
+            rec_linea = df_recorridos[
+                df_recorridos["line"].astype(str).str.strip().str.upper().isin([linea_ml_sel, linea_ml_norm])
+            ].copy()
+            rec_linea["stop_id_norm"] = rec_linea["stop_id"].astype(str).str.strip().str.upper()
+            en_origen = rec_linea[rec_linea["stop_id_norm"] == stop_ml_orig]
+            if not en_origen.empty:
+                dir_sel = en_origen.iloc[0]["direction_id"]
+                seq_orig = int(en_origen.iloc[0]["stop_sequence"])
+                posteriores = (
+                    rec_linea[(rec_linea["direction_id"] == dir_sel) & (rec_linea["stop_sequence"] > seq_orig)]
+                    .sort_values("stop_sequence")
+                )
+                mapa_nombres_p = dict(zip(df_paradas["stop_id"].astype(str), df_paradas["stop_name"].astype(str)))
+                for _, r_post in posteriores.iterrows():
+                    s_post = r_post["stop_id_norm"]
+                    nom_post = mapa_nombres_p.get(s_post, s_post)
+                    opciones_bajada_ml.append(f"{s_post} — {nom_post} (Parada #{int(r_post['stop_sequence'])})")
+
+        with col_sel_ml3:
+            etiqueta_ml_dest = st.selectbox(
+                "3. Parada de bajada en el recorrido:",
+                options=opciones_bajada_ml,
+                index=0,
+                key="ml_select_destino",
+            )
+        stop_ml_dest = (
+            None
+            if etiqueta_ml_dest.startswith("(")
+            else etiqueta_ml_dest.split(" — ")[0].strip().upper()
+        )
+
+        btn_predecir_ml = st.button(
+            "🎯 Consultar autobuses y calcular predicción en vivo",
+            type="primary",
+            key="btn_ml_consultar_vivo",
+        )
+
+        # Tráfico en vivo específico alrededor de stop_ml_orig (<= 500 m)
+        carga_viva_ml: float | None = None
+        sensores_cerca_ml = 0
+        df_traf_ml = df_traf_global if not error_traf_global and not df_traf_global.empty else pd.DataFrame()
+
+        if isinstance(df_traf_ml, pd.DataFrame) and not df_traf_ml.empty and {"lat", "lon", "carga"}.issubset(df_traf_ml.columns):
+            lat_o = float(fila_parada_ml["stop_lat"])
+            lon_o = float(fila_parada_ml["stop_lon"])
+            dlat_t = np.radians(df_traf_ml["lat"].to_numpy(dtype=float) - lat_o)
+            dlon_t = np.radians(df_traf_ml["lon"].to_numpy(dtype=float) - lon_o)
+            a_t = (
+                np.sin(dlat_t / 2.0) ** 2
+                + np.cos(np.radians(lat_o))
+                * np.cos(np.radians(df_traf_ml["lat"].to_numpy(dtype=float)))
+                * np.sin(dlon_t / 2.0) ** 2
+            )
+            dists_t = 6_371_000.0 * 2.0 * np.arcsin(np.sqrt(np.clip(a_t, 0.0, 1.0)))
+            mask_500 = (dists_t <= 500.0) & df_traf_ml["carga"].notna().to_numpy()
+            sensores_cerca_ml = int(np.sum(dists_t <= 500.0))
+            if np.any(mask_500):
+                pesos_t = 1.0 / np.maximum(dists_t[mask_500], 10.0) ** 2
+                cargas_t = df_traf_ml.loc[mask_500, "carga"].to_numpy(dtype=float)
+                carga_viva_ml = float(np.sum(cargas_t * pesos_t) / np.sum(pesos_t))
+
+        m_test = artefacto_ml.get("metricas_test") or {}
+        meteo_ml = datos_live.get("meteo_actual") or {}
+        temp_vivo = float(meteo_ml["temperatura_c"] if meteo_ml.get("temperatura_c") is not None else 12.0)
+        hum_vivo = float(meteo_ml["humedad_relativa_pct"] if meteo_ml.get("humedad_relativa_pct") is not None else 60.0)
+        precip_vivo = float(meteo_ml["precipitacion_mm"] if meteo_ml.get("precipitacion_mm") is not None else 0.0)
+        viento_vivo = float(meteo_ml["viento_velocidad_kmh"] if meteo_ml.get("viento_velocidad_kmh") is not None else 8.0)
+
+        c_ctx1, c_ctx2, c_ctx3, c_ctx4 = st.columns(4)
+        c_ctx1.metric(
+            "Modelo activo en producción",
+            f"{artefacto_ml.get('algoritmo', 'LightGBM')}",
+            delta=f"R² Test: {m_test.get('r2', 0.0):.3f} | Acierto ±2m: {m_test.get('pct_dentro_2min', 0.0):.1f}%",
+            delta_color="off",
+        )
+        c_ctx2.metric(
+            "Tráfico entorno IDW (<= 500 m)",
+            f"{carga_viva_ml:.1f} %" if carga_viva_ml is not None else "Sin boletín <15m",
+            delta=f"{sensores_cerca_ml} sensores próximos",
+            delta_color="off",
+        )
+        c_ctx3.metric(
+            "Meteorología Madrid-Retiro",
+            f"{temp_vivo:.1f} °C",
+            delta=f"Lluvia: {precip_vivo:.1f} mm | Viento: {viento_vivo:.0f} km/h",
+            delta_color="off",
+        )
+        tipo_hoy_ml, hora_hoy_ml = extraer_contexto_madrid(None)
+        c_ctx4.metric(
+            "Contexto horario Madrid",
+            f"{int(hora_hoy_ml):02d}:{int((hora_hoy_ml % 1) * 60):02d} h",
+            delta=tipo_hoy_ml,
+            delta_color="off",
+        )
+
+        st.divider()
+
+        mapa_jornada = {
+            "LABORABLE": "LABORABLE",
+            "VIERNES": "VIERNES_VISPERA",
+            "SABADO": "FIN_DE_SEMANA",
+            "FESTIVO": "FIN_DE_SEMANA",
+        }
+        jornada_actual_ml = mapa_jornada.get(tipo_hoy_ml, "LABORABLE")
+
+        def _evaluar_buses_reales(
+            df_buses_raw: pd.DataFrame,
+            col_stop_ref: str = "stop_id",
+        ) -> pd.DataFrame:
+            filas_eval = []
+            for _, row_b in df_buses_raw.iterrows():
+                s_id = str(row_b[col_stop_ref]).strip().upper()
+                l_cod = str(row_b["line"]).strip().upper()
+                l_norm = l_cod.zfill(3) if l_cod.isdigit() else l_cod
+                est_sec = float(row_b["estimate_arrive_sec"])
+                dist_m = float(row_b.get("distance_bus_m") or max(100.0, est_sec * 3.5))
+
+                p_info = df_paradas[df_paradas["stop_id"] == s_id]
+                if not p_info.empty:
+                    dist_km0 = float(
+                        calcular_distancia_haversine(
+                            float(p_info.iloc[0]["stop_lat"]),
+                            float(p_info.iloc[0]["stop_lon"]),
+                            40.4168,
+                            -3.7038,
+                        )
+                    )
+                    n_lin_p = len(
+                        [x for x in str(p_info.iloc[0].get("lineas", "")).split(",") if x.strip()]
+                    )
+                else:
+                    dist_km0 = 3500.0
+                    n_lin_p = 1
+
+                hw_sec = 600.0
+                if not df_frecuencias.empty:
+                    sub_f = df_frecuencias[
+                        (df_frecuencias["line"].astype(str).str.strip().str.upper().isin([l_cod, l_norm]))
+                        & (df_frecuencias["tipo_dia"] == tipo_hoy_ml)
+                        & (df_frecuencias["hora"] == int(hora_hoy_ml) % 24)
+                    ]
+                    if not sub_f.empty:
+                        hw_sec = float(sub_f["headway_min"].median()) * 60.0
+
+                res_p = predecir_exceso_espera_punto(
+                    artefacto_ml,
+                    line=l_norm,
+                    tipo_jornada=jornada_actual_ml,
+                    hora_decimal_madrid=float(hora_hoy_ml),
+                    headway_teorico_seg=hw_sec,
+                    distance_bus_m=dist_m,
+                    distancia_centro_km0_m=dist_km0,
+                    en_alta_densidad_m30=(dist_km0 <= 4500.0),
+                    hub_conectividad_parada=max(1, n_lin_p),
+                    trafico_carga_entorno=carga_viva_ml,
+                    trafico_n_sensores_radio=max(0, int(sensores_cerca_ml)),
+                    trafico_dist_sensor_cercano_m=140.0 if sensores_cerca_ml > 0 else None,
+                    temperatura_c=temp_vivo,
+                    humedad_relativa_pct=hum_vivo,
+                    precipitacion_mm=precip_vivo,
+                    viento_velocidad_kmh=viento_vivo,
+                )
+
+                emt_min = est_sec / 60.0
+                ia_min = max(0.2, emt_min + (float(res_p["exceso_espera_seg"]) / 60.0) * 0.35)
+                diff_min = ia_min - emt_min
+
+                if diff_min >= 2.0:
+                    sem = "🔴 Retraso elevado previsto"
+                elif diff_min >= 0.7:
+                    sem = "🟠 Demora moderada prevista"
+                else:
+                    sem = "🟢 En hora según modelo IA"
+
+                fila_out = {
+                    "Parada subida": f"{s_id} · {row_b.get('nombre_subida', fila_parada_ml['stop_name'])}",
+                    "Línea": l_norm,
+                    "Destino": str(row_b.get("destination", "-")),
+                    "Distancia GPS (m)": int(round(dist_m)),
+                    "Tiempo EMT Oficial (min)": round(emt_min, 1),
+                    "Predicción IA (min)": round(ia_min, 1),
+                    "Diferencia IA vs EMT (min)": round(diff_min, 1),
+                    "Diagnóstico": sem,
+                }
+                if "nombre_bajada" in row_b and pd.notna(row_b["nombre_bajada"]):
+                    fila_out["Parada bajada (Destino)"] = f"{row_b['stop_bajada']} · {row_b['nombre_bajada']}"
+                    fila_out["Caminata total (m)"] = int(row_b["caminata_total_m"])
+                elif "dist_origen_m" in row_b and pd.notna(row_b["dist_origen_m"]):
+                    fila_out["Distancia a pie (m)"] = int(row_b["dist_origen_m"])
+                filas_eval.append(fila_out)
+            return pd.DataFrame(filas_eval)
+        clave_consulta_ml = f"{stop_ml_orig}|{linea_ml_norm}"
+        if btn_predecir_ml:
+            if not salud_fuentes["emt"]["ok"]:
+                st.error("El servicio en vivo de EMT no está disponible en este instante.")
+            else:
+                try:
+                    with st.spinner(f"Consultando llegadas en directo para la parada {stop_ml_orig}..."):
+                        resp_ml_vivo = consultar_parada_en_vivo(URL_API_PARADA, stop_ml_orig)
+                    st.session_state["ml_ultima_clave"] = clave_consulta_ml
+                    st.session_state["ml_ultima_resp"] = resp_ml_vivo
+                    cargar_datos_en_vivo.clear()
+                    st.rerun()
+                except Exception as exc_ml:
+                    st.error(f"No se pudo consultar la parada {stop_ml_orig} en vivo: {exc_ml}")
+
+        if st.session_state.get("ml_ultima_clave") != clave_consulta_ml:
+            st.info(
+                "👆 Selecciona tu **parada de subida**, la **línea EMT** y la **parada de bajada**, "
+                "y pulsa **Consultar autobuses y calcular predicción en vivo** para obtener la estimación en directo."
+            )
+        else:
+            resp_guardada = st.session_state.get("ml_ultima_resp") or {}
+            lista_vivas = []
+            for item_l in resp_guardada.get("llegadas") or []:
+                fila_l = dict(item_l)
+                fila_l.setdefault("stop_id", stop_ml_orig)
+                lista_vivas.append(fila_l)
+
+            df_lleg_todas = pd.DataFrame(lista_vivas) if lista_vivas else pd.DataFrame()
+            df_buses_parada = pd.DataFrame()
+            if not df_lleg_todas.empty:
+                tmp_p = df_lleg_todas.copy()
+                tmp_p["estimate_arrive_sec"] = pd.to_numeric(tmp_p["estimate_arrive_sec"], errors="coerce")
+                tmp_p["line_norm"] = tmp_p["line"].astype(str).str.strip().str.upper().apply(
+                    lambda x: x.zfill(3) if x.isdigit() else x
+                )
+                df_buses_parada = (
+                    tmp_p[(tmp_p["line_norm"] == linea_ml_norm) & (tmp_p["estimate_arrive_sec"].between(1, 7200))]
+                    .drop_duplicates(subset=["line_norm", "bus_id", "estimate_arrive_sec"])
+                    .sort_values("estimate_arrive_sec")
+                )
+
+            if not df_buses_parada.empty:
+                subtitulo_dest = f" → bajada en **{stop_ml_dest}**" if stop_ml_dest else ""
+                st.markdown(
+                    f"#### 🚏 Próximos autobuses de la Línea {linea_ml_norm} en Parada {stop_ml_orig} ({fila_parada_ml['stop_name']}){subtitulo_dest}"
+                )
+                df_pred_directa = _evaluar_buses_reales(df_buses_parada.head(6))
+
+                cols_cards = st.columns(min(3, len(df_pred_directa)))
+                for idx_c, col_card in enumerate(cols_cards):
+                    r_c = df_pred_directa.iloc[idx_c]
+                    with col_card:
+                        st.info(
+                            f"**Línea {r_c['Línea']}** → {r_c['Destino']} *(a {r_c['Distancia GPS (m)']} m)*\n\n"
+                            f"• **Marquesina EMT:** `{r_c['Tiempo EMT Oficial (min)']:.1f} min`\n"
+                            f"• **Predicción IA:** **`{r_c['Predicción IA (min)']:.1f} min`** "
+                            f"(`{r_c['Diferencia IA vs EMT (min)']:+.1f} min`)\n"
+                            f"• {r_c['Diagnóstico']}"
+                        )
+
+                st.dataframe(
+                    df_pred_directa.drop(columns=["Parada subida"]),
+                    width="stretch",
+                    hide_index=True,
+                )
+            else:
+                st.warning(
+                    f"En este instante no hay autobuses de la **Línea {linea_ml_norm}** en aproximación hacia la "
+                    f"**Parada {stop_ml_orig} ({fila_parada_ml['stop_name']})** (pueden estar en cabecera o fuera de horario de servicio)."
+                )
+                ult_d1 = datos_live.get("ultimas_llegadas") or []
+                df_d1_alt = pd.DataFrame(ult_d1) if isinstance(ult_d1, list) and ult_d1 else pd.DataFrame()
+                es_noche = (hora_hoy_ml >= 0.5) and (hora_hoy_ml < 5.75)
+                df_rec_compat = df_recorridos.rename(columns={"direction_id": "direction"})
+                modo_alt, df_alt = buscar_alternativas_en_vivo(
+                    stop_origen_id=stop_ml_orig,
+                    stop_dest_id=stop_ml_dest,
+                    df_paradas=df_paradas,
+                    df_lineas_paradas=df_rec_compat,
+                    df_llegadas_vivas=df_d1_alt,
+                    es_horario_nocturno=es_noche,
+                    radio_caminata_m=800.0,
+                    max_opciones=5,
+                )
+                # Filtrar estrictamente alternativas caminables <= 800 m
+                if not df_alt.empty and "dist_origen_m" in df_alt.columns:
+                    df_alt = df_alt[df_alt["dist_origen_m"] <= 800]
+
+                if not df_alt.empty:
+                    st.markdown("#### 🧭 Alternativas cercanas a pie (<= 800 m) con buses activos ahora mismo")
+                    df_pred_alt = _evaluar_buses_reales(df_alt)
+                    st.dataframe(df_pred_alt, width="stretch", hide_index=True)
+
+# --- Pestaña 4: Salud del Sistema y Auditoría GTFS ---
 with tab_salud:
     st.subheader("Latido del Sistema Serverless 24/7 (Cloudflare Workers + D1)")
     if error_live:
