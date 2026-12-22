@@ -23,7 +23,6 @@ import pandas as pd
 import polars as pl
 import requests
 from huggingface_hub import HfApi
-from scipy.spatial import cKDTree
 
 from src.config import (
     DIR_PROCESSED,
@@ -733,7 +732,7 @@ def calcular_entorno_idw_paradas(
                 resultado["stop_lon"].to_numpy(dtype=np.float64) * m_por_deg_lon,
             ]
         )
-
+        from scipy.spatial import cKDTree
         arbol = cKDTree(coords_s)
         d_min, _ = arbol.query(coords_p, k=1)
         dist_cercano = d_min.astype(np.float32)
@@ -794,6 +793,7 @@ def acoplar_trafico_idw_temporal(
     agrega cada boletín de tráfico únicamente sobre los (stop_id, ts_trafico_utc) necesarios
     para la ventana backward y acopla mediante join_asof sin fuga temporal.
     """
+    from scipy.spatial import cKDTree
     df_paradas = (
         df_maestro.select(["stop_id", "stop_lat", "stop_lon"])
         .unique(subset=["stop_id"])
