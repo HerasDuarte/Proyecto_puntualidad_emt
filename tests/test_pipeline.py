@@ -1520,3 +1520,86 @@ def test_inferencia_y_alternativas_ml(tmp_path):
     )
     assert modo_noche == "con_destino"
     assert list(df_alt_noche["line_norm"]) == ["203"]
+
+
+def test_servicios_live_y_salud_fuentes(monkeypatch):
+    from datetime import datetime, timezone
+
+    import pandas as pd
+
+    from src.servicios_live import (
+        evaluar_salud_fuentes,
+        fetch_trafico_en_vivo,
+        obtener_config_hf,
+    )
+
+    ahora_iso = datetime.now(timezone.utc).isoformat()
+    datos_ok = {
+        "estado_cuota_emt": {"peticiones_realizadas": 120},
+        "estado_cuota_web": {"peticiones_realizadas": 7},
+        "ultimas_llegadas": [{"timestamp_captura_utc": ahora_iso}],
+        "trafico_actual": {"timestamp_captura_utc": ahora_iso},
+        "meteo_actual": {"timestamp_captura_utc": ahora_iso},
+    }
+    hist_ok = [{"version_tag": "20261223_01", "estado_ultimo_intento": "ok"}]
+
+    salud = evaluar_salud_fuentes(datos_ok, hist_ok)
+    assert salud["emt"]["ok"] is True
+    assert salud["gtfs"]["ok"] is True
+    assert salud["trafico"]["ok"] is True
+    assert salud["meteo"]["ok"] is True
+
+    # Simular caída de GTFS y ausencia de lecturas recientes en tráfico
+    hist_err = [{"version_tag": "20261223_01", "estado_ultimo_intento": "error"}]
+    salud_deg = evaluar_salud_fuentes(
+        {"estado_cuota_emt": {"peticiones_realizadas": 10}},
+        hist_err,
+    )
+    assert salud_deg["gtfs"]["ok"] is False
+    assert salud_deg["trafico"]["ok"] is False
+    assert salud_deg["meteo"]["ok"] is False
+
+    # Validar lectura de secrets cuando no están en el entorno local
+    monkeypatch.delenv("HF_DATASET_ID", raising=False)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    ds_id, tok = obtener_config_hf(
+        {"HF_DATASET_ID": "usuario/repo_test", "HF_TOKEN": "hf_abc123"}
+    )
+    assert ds_id == "usuario/repo_test"
+    assert tok == "hf_abc123"
+
+    # Validar proyección UTM a WGS84 y filtrado geográfico de Madrid
+    class _MockResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "trafico": {
+                    "xml_gzip_base64": "ZHVtbXk=",
+                    "timestamp_captura_utc": ahora_iso,
+                }
+            }
+
+    df_utm_mock = pd.DataFrame(
+        {
+            "idelem": ("1001", "9999"),
+            "descripcion": ("Pl. Colon", "Fuera Madrid"),
+            "tipo_elem": ("URB", "URB"),
+            "st_x": (441500.0, 100000.0),
+            "st_y": (4475200.0, 4000000.0),
+            "carga": (62.0, 15.0),
+        }
+    )
+
+    monkeypatch.setattr(
+        "src.servicios_live.requests.get", lambda *a, **k: _MockResp()
+    )
+    monkeypatch.setattr(
+        "src.servicios_live.parsear_xml_trafico_gzip",
+        lambda *a, **k: df_utm_mock,
+    )
+    df_tr, ts_tr = fetch_trafico_en_vivo("http://localhost/mock-trafico")
+    assert ts_tr == ahora_iso
+    assert len(df_tr) == 1
+    assert int(df_tr.iloc[0]["carga"]) == 62

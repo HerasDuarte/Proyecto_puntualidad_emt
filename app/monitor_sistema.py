@@ -1,0 +1,411 @@
+"""
+Panel de Control Técnico, Observabilidad 24/7 y MLOps — EMT Madrid.
+Uso administrativo: monitorización de ingestas Cloudflare D1, cuotas API,
+auditoría de versiones GTFS, analítica de congestión/tensión y modelos ML.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+from dotenv import load_dotenv
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from src.modelos import cargar_artefacto_modelo  # noqa: E402
+from src.servicios_live import (  # noqa: E402
+    evaluar_salud_fuentes,
+    fetch_catalogo_gtfs,
+    fetch_datos_en_vivo,
+    fetch_historial_gtfs,
+    fetch_historico_tension,
+    fetch_tension_hoy,
+    fetch_trafico_en_vivo,
+    obtener_config_hf,
+)
+from src.utils import formatear_hora_madrid  # noqa: E402
+
+st.set_page_config(
+    page_title="Monitor del Sistema y MLOps · EMT Madrid",
+    page_icon="🛠️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+        .block-container { padding-top: 1.2rem; padding-bottom: 2rem; }
+        div[data-testid="stMetricValue"] {
+            font-size: 1.05rem !important;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+load_dotenv()
+
+def _verificar_acceso_admin() -> bool:
+    """
+    Control de acceso Fail-Closed para el panel técnico:
+    exige ADMIN_PASSWORD en st.secrets o variables de entorno y valida
+    en tiempo constante mediante hmac.compare_digest.
+    """
+    clave_admin = os.getenv("ADMIN_PASSWORD", "").strip()
+    if not clave_admin:
+        try:
+            clave_admin = str(st.secrets.get("ADMIN_PASSWORD", "")).strip()
+        except Exception:
+            clave_admin = ""
+
+    if not clave_admin:
+        st.markdown("## 🛠️ Panel de Control Técnico y MLOps — Acceso Protegido")
+        st.warning(
+            "Acceso bloqueado por seguridad (`Fail-Closed`): define la variable "
+            "`ADMIN_PASSWORD` en `st.secrets` (Streamlit Cloud) o en tu `.env` local."
+        )
+        return False
+
+    if st.session_state.get("admin_autenticado", False):
+        return True
+
+    st.markdown("## 🛠️ Panel de Control Técnico y MLOps — Acceso Restringido")
+    st.caption(
+        "Área privada de observabilidad 24/7, auditoría GTFS y monitorización MLOps."
+    )
+    with st.form("form_login_admin", clear_on_submit=False):
+        clave_ingresada = st.text_input(
+            "Contraseña de administración:", type="password"
+        )
+        enviado = st.form_submit_button("Acceder al panel técnico", type="primary")
+        if enviado:
+            if hmac.compare_digest(
+                clave_ingresada.encode("utf-8"), clave_admin.encode("utf-8")
+            ):
+                st.session_state["admin_autenticado"] = True
+                st.rerun()
+            else:
+                st.error("Contraseña incorrecta.")
+    return False
+
+
+if not _verificar_acceso_admin():
+    st.stop()
+
+
+@st.cache_data(ttl=120)
+def _cargar_live_admin() -> dict[str, Any]:
+    return fetch_datos_en_vivo()
+
+
+@st.cache_data(ttl=300)
+def _cargar_trafico_admin() -> tuple[pd.DataFrame, str | None]:
+    return fetch_trafico_en_vivo()
+
+
+@st.cache_data(ttl=300)
+def _cargar_tension_admin() -> dict[str, Any]:
+    return fetch_tension_hoy()
+
+
+@st.cache_data(ttl=3600)
+def _cargar_catalogo_admin() -> dict[str, pd.DataFrame]:
+    ds_id, token = obtener_config_hf(st.secrets)
+    return fetch_catalogo_gtfs(ds_id, token)
+
+
+@st.cache_data(ttl=1800)
+def _cargar_historial_gtfs_admin() -> tuple[list[dict[str, Any]], str]:
+    ds_id, token = obtener_config_hf(st.secrets)
+    return fetch_historial_gtfs(ds_id, token)
+
+
+@st.cache_data(ttl=3600)
+def _cargar_hist_tension_admin() -> pd.DataFrame:
+    ds_id, token = obtener_config_hf(st.secrets)
+    return fetch_historico_tension(ds_id, token)
+
+
+with st.sidebar:
+    st.markdown("### 🛠️ Administración EMT")
+    st.caption("Panel técnico de observabilidad 24/7, auditoría GTFS y modelos predictivos.")
+    if st.button("🔄 Actualizar telemetría y cachés", type="primary", width="stretch"):
+        _cargar_live_admin.clear()
+        _cargar_trafico_admin.clear()
+        _cargar_tension_admin.clear()
+        _cargar_historial_gtfs_admin.clear()
+        st.rerun()
+    st.divider()
+    st.markdown(
+        "- 🌐 [App Pública Ciudadana](https://proyecto-emt-madrid-live.streamlit.app/)\n"
+        "- 📁 [Repositorio GitHub](https://github.com/HerasDuarte/Proyecto_puntualidad_emt)"
+    )
+    st.divider()
+    if st.button("🔒 Cerrar sesión", width="stretch"):
+        st.session_state["admin_autenticado"] = False
+        st.rerun()
+
+
+st.title("🛠️ Panel de Control Técnico y MLOps — EMT Madrid")
+
+try:
+    datos_live = _cargar_live_admin()
+    error_live = None
+except Exception as exc:
+    datos_live = {}
+    error_live = str(exc)
+
+try:
+    historial_gtfs, origen_gtfs = _cargar_historial_gtfs_admin()
+except Exception:
+    historial_gtfs, origen_gtfs = [], "Error de lectura"
+
+try:
+    df_traf_global, ts_traf_global = _cargar_trafico_admin()
+    error_traf = None
+except Exception as exc:
+    df_traf_global, ts_traf_global = pd.DataFrame(), None
+    error_traf = str(exc)
+
+salud = evaluar_salud_fuentes(datos_live, historial_gtfs)
+
+tab_salud, tab_auditoria, tab_mlops = st.tabs(
+    (
+        "📡 Salud de Ingestas y Cuota API",
+        "🗂️ Auditoría GTFS e Insights de Red",
+        "🧠 Modelos ML en Producción (MLOps)",
+    )
+)
+
+# ==============================================================================
+# PESTAÑA 1: SALUD DE INGESTAS Y CUOTA API
+# ==============================================================================
+with tab_salud:
+    st.subheader("Latido del Sistema Serverless 24/7 (Cloudflare Workers + D1)")
+    if error_live:
+        st.error(f"Error al consultar el Worker de Cloudflare ({error_live}).")
+    else:
+        ts_srv = formatear_hora_madrid(datos_live.get("generado_utc"))
+        st.info(f"🛰️ Último pulso del servidor Cloudflare D1: **{ts_srv}**")
+
+        cuota_cron = datos_live.get("estado_cuota_emt") or {}
+        cuota_web = datos_live.get("estado_cuota_web") or {}
+        limites = datos_live.get("limites_emt") or {}
+        reqs_cron = int(cuota_cron.get("peticiones_realizadas", 0))
+        lim_cron = int(limites.get("cron_diario", 49850))
+        reqs_web = int(cuota_web.get("peticiones_realizadas", 0))
+        lim_web = int(limites.get("web_diario", 150))
+
+        traf_s = datos_live.get("trafico_actual") or {}
+        met_s = datos_live.get("meteo_actual") or {}
+        peso_xml_kb = round(float(traf_s.get("tamano_bytes_original", 0)) / 1024.0, 1)
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Cuota recolector 24/7", f"{reqs_cron:,} / {lim_cron:,}".replace(",", "."))
+        k2.metric("Cuota consultas web hoy", f"{reqs_web} / {lim_web}")
+        k3.metric(
+            "Último pulso Tráfico XML",
+            formatear_hora_madrid(traf_s.get("timestamp_captura_utc")),
+            f"{peso_xml_kb} KB comprimidos",
+        )
+        k4.metric(
+            "Último pulso Meteorología",
+            formatear_hora_madrid(met_s.get("timestamp_captura_utc")),
+            f"{met_s.get('temperatura_c', '-')} °C · {met_s.get('fuente', 'AEMET')}",
+        )
+
+    st.divider()
+    st.subheader("Estado de Disponibilidad de Fuentes Externas")
+    s1, s2 = st.columns(2)
+    with s1:
+        st.write(salud["emt"]["mensaje"])
+        st.write(salud["gtfs"]["mensaje"])
+    with s2:
+        st.write(salud["trafico"]["mensaje"])
+        st.write(salud["meteo"]["mensaje"])
+
+
+# ==============================================================================
+# PESTAÑA 2: AUDITORÍA GTFS E INSIGHTS OPERATIVOS DE RED
+# ==============================================================================
+with tab_auditoria:
+    st.subheader("Control de Versiones Oficiales del Catálogo GTFS (EMT Madrid)")
+    st.caption(f"Origen de datos: **{origen_gtfs}**")
+
+    if not historial_gtfs:
+        st.info(
+            "Aún no hay registros en el historial. Aparecerán automáticamente tras la primera auditoría."
+        )
+    else:
+        vigente = historial_gtfs[-1]
+        c1, c2, c3 = st.columns([1, 1.4, 1.4])
+        c1.metric("📦 Versión GTFS vigente", vigente.get("version_tag", "N/D"))
+        c2.metric(
+            "📅 Fecha de detección",
+            formatear_hora_madrid(vigente.get("detectado_utc")),
+        )
+        c3.metric(
+            "🔍 Última verificación",
+            formatear_hora_madrid(
+                vigente.get("ultima_verificacion_utc")
+                or vigente.get("detectado_utc")
+            ),
+        )
+
+        if not salud["gtfs"]["ok"]:
+            st.warning(salud["gtfs"]["mensaje"])
+
+        for item in reversed(historial_gtfs):
+            v_tag = item.get("version_tag", "N/D")
+            det = formatear_hora_madrid(item.get("detectado_utc"))
+            rev = formatear_hora_madrid(
+                item.get("ultima_verificacion_utc") or item.get("detectado_utc")
+            )
+            tabs = ", ".join(item.get("tablas_modificadas") or ("Inicial",))
+            zip_ruta = item.get("ruta_zip", "Inicial")
+
+            with st.expander(f"📦 Versión GTFS: {v_tag} (Detectada: {det})"):
+                col_h1, col_h2 = st.columns(2)
+                col_h1.write(f"**Última revisión:** {rev}")
+                col_h1.write(f"**Tablas modificadas:** {tabs}")
+                col_h2.write(f"**Snapshot ZIP remoto:** `{zip_ruta}`")
+
+                diff = item.get("resumen_cambios")
+                if diff:
+                    st.markdown(
+                        "**📊 Resumen de Cambios (Diff frente a versión previa):**"
+                    )
+                    d1, d2, d3, d4 = st.columns(4)
+                    d1.metric(
+                        "Total Paradas",
+                        f"{diff.get('total_paradas', 0):,}".replace(",", "."),
+                    )
+                    d2.metric("Total Líneas", f"{diff.get('total_lineas', 0)}")
+                    d3.metric("Delta Viajes", f"{diff.get('viajes_delta', 0):+d}")
+                    d4.metric(
+                        "Delta Frecuencias",
+                        f"{diff.get('frecuencias_delta', 0):+d}",
+                    )
+
+                cuar = item.get("cuarentenas")
+                if cuar:
+                    st.markdown(
+                        "**🛡️ Auditoría de Cuarentenas e Incidencias en este ZIP:**"
+                    )
+                    filas_c = [
+                        {
+                            "Tabla": tbl,
+                            "Registros afectados": info.get("cantidad", 0),
+                            "Motivo": info.get("motivo", ""),
+                        }
+                        for tbl, info in cuar.items()
+                    ]
+                    st.dataframe(
+                        pd.DataFrame(filas_c), width="stretch", hide_index=True
+                    )
+                elif v_tag != "20261118_inicial":
+                    st.caption(
+                        "Sin incidencias de cuarentena registradas en esta versión."
+                    )
+
+    st.divider()
+    st.subheader("Semáforo de Líneas Tensionadas HOY y Recurrencia Histórica")
+    try:
+        datos_ten = _cargar_tension_admin()
+        tension_hoy = datos_ten.get("registros") or []
+        if tension_hoy:
+            df_ten_hoy = pd.DataFrame(tension_hoy)
+            st.markdown("**Instantánea de anomalías registradas hoy (D1):**")
+            st.dataframe(df_ten_hoy.head(15), width="stretch", hide_index=True)
+        else:
+            st.info("Sin anomalías severas de espera registradas hoy.")
+    except Exception as exc_t:
+        st.warning(f"No se pudo consultar la tensión diaria ({exc_t}).")
+
+    try:
+        df_hist_ten = _cargar_hist_tension_admin()
+        if not df_hist_ten.empty and {"stop_id", "line"}.issubset(df_hist_ten.columns):
+            ranking_hist = (
+                df_hist_ten.groupby(["stop_id", "line"], as_index=False)
+                .agg(
+                    dias_tension=("fecha_madrid", "nunique"),
+                    espera_media_min=("espera_max_min", "mean"),
+                )
+                .sort_values(["dias_tension", "espera_media_min"], ascending=[False, False])
+                .head(15)
+            )
+            st.markdown("**Ranking histórico de reincidencia (Top 15 parada-línea más tensionadas):**")
+            st.dataframe(ranking_hist, width="stretch", hide_index=True)
+    except Exception:
+        pass
+
+    st.divider()
+    st.subheader("Top 15 Tramos con Mayor Carga Vial en Este Momento")
+    if error_traf or df_traf_global.empty:
+        st.info("Sin boletín de tráfico disponible en este momento.")
+    else:
+        st.caption(f"Boletín Informo: **{formatear_hora_madrid(ts_traf_global)}**")
+        cols_top = [
+            c
+            for c in ("descripcion", "tipo_elem", "carga", "intensidad", "ocupacion", "nivelServicio")
+            if c in df_traf_global.columns
+        ]
+        top_traf = (
+            df_traf_global.sort_values("carga", ascending=False)
+            .head(15)
+            .loc[:, cols_top]
+            .rename(
+                columns={
+                    "descripcion": "Ubicación",
+                    "tipo_elem": "Tipo",
+                    "carga": "Carga (%)",
+                    "intensidad": "Intensidad (veh/h)",
+                    "ocupacion": "Ocupación (%)",
+                    "nivelServicio": "Nivel servicio",
+                }
+            )
+        )
+        st.dataframe(top_traf, width="stretch", hide_index=True)
+
+# ==============================================================================
+# PESTAÑA 3: MODELOS ML EN PRODUCCIÓN (MLOPS)
+# ==============================================================================
+with tab_mlops:
+    st.subheader("Modelo Predictivo Activo en Producción y Benchmark Experimental")
+
+    ruta_ganador = ROOT_DIR / "models" / "nivel_3_meteo_emt_exceso_espera_seg.joblib"
+    if ruta_ganador.exists():
+        try:
+            art = cargar_artefacto_modelo(ruta_ganador)
+            m_test = art.get("metricas_test") or {}
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Algoritmo ganador", str(art.get("algoritmo", "LightGBM")))
+            m2.metric("MAE en Test ciego", f"{m_test.get('mae', 0.0):.2f} s")
+            m3.metric("R² en Test ciego", f"{m_test.get('r2', 0.0):.4f}")
+            m4.metric("Acierto banda ±2 min", f"{m_test.get('pct_dentro_2min', 0.0):.2f} %")
+        except Exception as exc_m:
+            st.error(f"Error al inspeccionar artefacto ganador: {exc_m}")
+    else:
+        st.warning("No se encontró `models/nivel_3_meteo_emt_exceso_espera_seg.joblib`.")
+
+    st.divider()
+    ruta_metricas = ROOT_DIR / "models" / "metricas_comparativas.parquet"
+    if ruta_metricas.exists():
+        st.markdown("#### Tabla Comparativa Completa (Niveles 1, 2 y 3 · 4 Algoritmos)")
+        df_met = pd.read_parquet(ruta_metricas)
+        if {"Target", "MAE_Test_seg"}.issubset(df_met.columns):
+            df_met = df_met.sort_values(
+                ["Target", "MAE_Test_seg"], ascending=[False, True]
+            )
+        st.dataframe(df_met, width="stretch", hide_index=True)
+    else:
+        st.info("No se encontró `models/metricas_comparativas.parquet`.")

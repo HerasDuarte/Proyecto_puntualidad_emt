@@ -44,6 +44,10 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
 > * **Despliegue de Predicción ML en Tiempo Real en Streamlit y Suite de `37` Tests (`22/12/2026`):**
 >   * *Inferencia en Vivo y Alternativas Inteligentes (`src/modelos.py` + `app/dashboard.py`):* Implementadas `cargar_artefacto_modelo`, `predecir_exceso_espera_punto` y `buscar_alternativas_en_vivo` (con soporte explícito para líneas nocturnas `N*`/`NC*`, Exprés Aeropuerto 24h `203` y Servicios Especiales `SE*`) e integrada la pestaña **🎯 Predicción ML en Tiempo Real** en `app/dashboard.py` con consulta bajo demanda a `/api/parada`, refresco instantáneo de cuota (`cargar_datos_en_vivo.clear()` + `st.rerun()`) y entorno vial IDW en vivo (`df_traf_global`).
 >   * *Pruebas Automatizadas (`tests/test_pipeline.py`):* Añadido `test_inferencia_y_alternativas_ml`, alcanzando **`37` tests unitarios y de integración en verde (`pytest`)** sin warnings.
+> * **Desacoplamiento en Dos Aplicaciones Streamlit, Seguridad *Fail-Closed* y Suite de `38` Tests (`24/12/2026`):**
+>   * *Capa Compartida y App Pública Ciudadana (`src/servicios_live.py` + `app/dashboard.py`):* Extraída la lógica de acceso a Cloudflare D1, parsing XML de tráfico, catálogo GTFS en Hugging Face y diagnóstico de fuentes a `src/servicios_live.py`; simplificada `app/dashboard.py` a **2 vistas ciudadanas** (*Tu Parada y Predicción en Vivo* con comparativa cara a cara EMT vs. LightGBM en minutos/segundos y hora estimada de paso, y *Tráfico en Vivo Madrid*).
+>   * *Panel Técnico Privado de Observabilidad y MLOps (`app/monitor_sistema.py`):* Creada segunda aplicación independiente con **3 pestañas de gestión** (*Salud y Cuota API*, *Auditoría GTFS e Insights de Red*, *Modelos ML en Producción*) protegida mediante autenticación *Fail-Closed* (`ADMIN_PASSWORD` con validación `hmac.compare_digest` y cierre de sesión).
+>   * *Pruebas Automatizadas (`tests/test_pipeline.py`):* Añadido `test_servicios_live_y_salud_fuentes`, alcanzando **`38` tests unitarios y de integración en verde (`pytest`)** sin warnings.
 
 
 ## 📊 Hoja de Trabajo Técnica (Fases 3 a 5)
@@ -86,6 +90,8 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
   - Completados los 3 cuadernos dinámicos de experimentación y portafolio importando `src/modelos.py`, alineadas las 63 columnas de `capa_silver.parquet` y persistidas las visualizaciones comparativas, residuos e importancia de variables en paleta corporativa EMT.
 - [x] **Integración Predictiva en Producción (`app/dashboard.py` — `22/12/2026`):**
   - Conectado el modelo ganador serializado (`models/nivel_3_meteo_emt_exceso_espera_seg.joblib`) en la pestaña **🎯 Predicción ML en Tiempo Real** de `app/dashboard.py` con selectores encadenados (`Parada subida` → `Línea` → `Parada bajada`), contexto en vivo (tráfico IDW + meteorología) y búsqueda de alternativas por régimen diurno/nocturno/24h (`37` tests en verde).
+- [x] **Arquitectura Dual Desacoplada en Streamlit (`src/servicios_live.py` + `app/dashboard.py` + `app/monitor_sistema.py` — `24/12/2026`):**
+  - Separada la experiencia ciudadana (2 pestañas con comparativa directa EMT vs. LightGBM y mapa de corredor) del panel técnico privado de observabilidad 24/7 y MLOps (3 pestañas protegidas con autenticación *Fail-Closed* `ADMIN_PASSWORD` + `hmac.compare_digest`), respaldado por `38` tests en verde.
 - [ ] **Aprendizaje Continuo 24/7 y Reentrenamiento Periódico (`MLOps`):**
   - Mantener activa la ingesta *serverless* 24/7 en Cloudflare + Hugging Face y ejecutar ciclos periódicos de reentrenamiento (`scripts/construir_capa_silver.py` + `scripts/entrenar_modelos.py`) incorporando nuevas condiciones estacionales y meteorológicas.
 
