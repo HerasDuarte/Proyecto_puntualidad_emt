@@ -59,4 +59,8 @@ docs/handoff_contexto.md
 
 !models/*.joblib
 
+# Plantilla local de generación de carruseles y capturas para LinkedIn
+scripts/generar_carrusel_linkedin.py
+reports/capturas_linkedin/
+reports/linkedin_carrusel/
 
