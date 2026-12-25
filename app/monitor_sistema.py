@@ -102,7 +102,7 @@ if not _verificar_acceso_admin():
     st.stop()
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=55)
 def _cargar_live_admin() -> dict[str, Any]:
     return fetch_datos_en_vivo()
 
@@ -187,30 +187,46 @@ tab_salud, tab_auditoria, tab_mlops = st.tabs(
 )
 
 # ==============================================================================
-# PESTAÑA 1: SALUD DE INGESTAS Y CUOTA API
+# PESTAÑA 1: SALUD DE INGESTAS Y CUOTA API (REFRESCO AUTOMÁTICO CADA 60 S)
 # ==============================================================================
-with tab_salud:
+@st.fragment(run_every="60s")
+def _panel_salud_auto_refresco() -> None:
     st.subheader("Latido del Sistema Serverless 24/7 (Cloudflare Workers + D1)")
-    if error_live:
-        st.error(f"Error al consultar el Worker de Cloudflare ({error_live}).")
-    else:
-        ts_srv = formatear_hora_madrid(datos_live.get("generado_utc"))
-        st.info(f"🛰️ Último pulso del servidor Cloudflare D1: **{ts_srv}**")
+    try:
+        live_fresco = _cargar_live_admin()
+        err_fresco = None
+    except Exception as exc_f:
+        live_fresco = {}
+        err_fresco = str(exc_f)
 
-        cuota_cron = datos_live.get("estado_cuota_emt") or {}
-        cuota_web = datos_live.get("estado_cuota_web") or {}
-        limites = datos_live.get("limites_emt") or {}
+    salud_fresca = evaluar_salud_fuentes(live_fresco, historial_gtfs)
+
+    if err_fresco:
+        st.error(f"Error al consultar el Worker de Cloudflare ({err_fresco}).")
+    else:
+        ts_srv = formatear_hora_madrid(live_fresco.get("generado_utc"))
+        st.info(
+            f"🛰️ Último pulso del servidor Cloudflare D1: **{ts_srv}** "
+            "*(actualización automática cada 60 s)*"
+        )
+
+        cuota_cron = live_fresco.get("estado_cuota_emt") or {}
+        cuota_web = live_fresco.get("estado_cuota_web") or {}
+        limites = live_fresco.get("limites_emt") or {}
         reqs_cron = int(cuota_cron.get("peticiones_realizadas", 0))
         lim_cron = int(limites.get("cron_diario", 49850))
         reqs_web = int(cuota_web.get("peticiones_realizadas", 0))
         lim_web = int(limites.get("web_diario", 150))
 
-        traf_s = datos_live.get("trafico_actual") or {}
-        met_s = datos_live.get("meteo_actual") or {}
+        traf_s = live_fresco.get("trafico_actual") or {}
+        met_s = live_fresco.get("meteo_actual") or {}
         peso_xml_kb = round(float(traf_s.get("tamano_bytes_original", 0)) / 1024.0, 1)
 
         k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Cuota recolector 24/7", f"{reqs_cron:,} / {lim_cron:,}".replace(",", "."))
+        k1.metric(
+            "Cuota recolector 24/7",
+            f"{reqs_cron:,} / {lim_cron:,}".replace(",", "."),
+        )
         k2.metric("Cuota consultas web hoy", f"{reqs_web} / {lim_web}")
         k3.metric(
             "Último pulso Tráfico XML",
@@ -227,11 +243,15 @@ with tab_salud:
     st.subheader("Estado de Disponibilidad de Fuentes Externas")
     s1, s2 = st.columns(2)
     with s1:
-        st.write(salud["emt"]["mensaje"])
-        st.write(salud["gtfs"]["mensaje"])
+        st.write(salud_fresca["emt"]["mensaje"])
+        st.write(salud_fresca["gtfs"]["mensaje"])
     with s2:
-        st.write(salud["trafico"]["mensaje"])
-        st.write(salud["meteo"]["mensaje"])
+        st.write(salud_fresca["trafico"]["mensaje"])
+        st.write(salud_fresca["meteo"]["mensaje"])
+
+
+with tab_salud:
+    _panel_salud_auto_refresco()
 
 
 # ==============================================================================
