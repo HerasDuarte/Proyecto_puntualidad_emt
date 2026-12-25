@@ -10,6 +10,7 @@ export interface Env {
   AEMET_API_KEY: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_CHAT_ID?: string;
+  GITHUB_PAT?: string;
 }
 
 const BASE_URL_EMT = "https://" + "openapi." + "emtmadrid.es/v2";
@@ -534,7 +535,7 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
 
 async function notificarCambioEstado(
   env: Env,
-  servicio: "trafico" | "emt" | "meteo",
+  servicio: "trafico" | "emt" | "meteo" |"storage_d1",
   nuevoEstado: "NORMAL" | "CONTINGENCIA" | "CAIDA",
   mensaje: string,
   ahoraIso: string
@@ -589,6 +590,72 @@ function compararTokensSeguro(recibido: string | null, esperado: string | undefi
   return crypto.subtle.timingSafeEqual(a, b);
 }
 
+const LIMITE_D1_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB capa gratuita D1
+const UMBRAL_D1_PCT = 75.0;
+
+async function obtenerOcupacionD1(env: Env): Promise<{ bytesUsados: number; pctUsado: number }> {
+  const pCount: any = await env.DB.prepare("PRAGMA page_count").first();
+  const pSize: any = await env.DB.prepare("PRAGMA page_size").first();
+  const pages = Number(pCount?.page_count ?? 0);
+  const size = Number(pSize?.page_size ?? 4096);
+  const bytesUsados = pages * size;
+  const pctUsado = Number(((bytesUsados / LIMITE_D1_BYTES) * 100).toFixed(2));
+  return { bytesUsados, pctUsado };
+}
+
+async function vigilarAlmacenamientoD1(env: Env, ahoraIso: string): Promise<void> {
+  const { bytesUsados, pctUsado } = await obtenerOcupacionD1(env);
+  if (pctUsado < UMBRAL_D1_PCT) {
+    await notificarCambioEstado(
+      env,
+      "storage_d1",
+      "NORMAL",
+      `✅ *Almacenamiento D1:* Ocupación normalizada (${pctUsado.toFixed(2)} %).`,
+      ahoraIso
+    );
+    return;
+  }
+
+  const mbUsados = (bytesUsados / (1024 * 1024)).toFixed(1);
+  let detalleContingencia = "";
+  if (!env.GITHUB_PAT) {
+    detalleContingencia =
+      "⚠️ *Contingencia:* No se pudo lanzar automáticamente porque falta el secreto `GITHUB_PAT` en Cloudflare Worker.";
+  } else {
+    try {
+      const ghHost = ["api", "github", "com"].join(".");
+      const ghUrl = `https://${ghHost}/repos/HerasDuarte/Proyecto_puntualidad_emt/actions/workflows/sincronizar_nube_hf.yml/dispatches`;
+      const respGh = await fetch(ghUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.GITHUB_PAT}`,
+          Accept: "application/vnd.github+json",
+          "User-Agent": "EMT-Madrid-Worker-SRE",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ref: "main" }),
+      });
+      if (respGh.ok) {
+        detalleContingencia =
+          "✅ *Contingencia lanzada:* Workflow de volcado urgente a Hugging Face disparado (`HTTP 204`). Recibirás confirmación al finalizar el volcado.";
+      } else {
+        const errTxt = await respGh.text();
+        detalleContingencia = `❌ *Error al lanzar contingencia:* GitHub API devolvió HTTP ${respGh.status} (${errTxt.slice(0, 140)}).`;
+      }
+    } catch (err: any) {
+      detalleContingencia = `❌ *Error de red al lanzar contingencia:* ${err?.message || String(err)}`;
+    }
+  }
+
+  await notificarCambioEstado(
+    env,
+    "storage_d1",
+    "CONTINGENCIA",
+    `🚨 *ALERTA ALMACENAMIENTO D1 (${pctUsado.toFixed(2)} % · ${mbUsados} MB / 5 GB)*\n${detalleContingencia}`,
+    ahoraIso
+  );
+}
+
 export default {
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     const ahora = new Date();
@@ -603,6 +670,7 @@ export default {
     }
     if (event.cron === "*/15 * * * *") {
       tareas.push({ servicio: "meteo", promesa: capturarMeteorologia(env, ahoraIso) });
+      await vigilarAlmacenamientoD1(env, ahoraIso);
     }
 
     const resultados = await Promise.allSettled(tareas.map((t) => t.promesa));
@@ -1016,10 +1084,13 @@ export default {
     const cEmt: any = await env.DB.prepare("SELECT COUNT(*) as total FROM emt_llegadas").first();
     const cTraf: any = await env.DB.prepare("SELECT COUNT(*) as total FROM trafico_xml_raw").first();
     const cMet: any = await env.DB.prepare("SELECT COUNT(*) as total FROM meteo_madrid").first();
+    const ocupacionD1 = await obtenerOcupacionD1(env);
 
     return Response.json({
       servicio: "Orquestador Tiempo Real EMT Madrid (Cloudflare Workers)",
       atribucion: "Powered by EMT de Madrid (http://emtmadrid.es)",
+      almacenamiento_d1_bytes: ocupacionD1.bytesUsados,
+      almacenamiento_d1_pct: ocupacionD1.pctUsado,
       estado_cuota_emt: estado || "Esperando primer cron...",
       filas_pendientes_descarga: {
         emt_llegadas: cEmt?.total ?? 0,

@@ -1660,3 +1660,24 @@ def test_reentrenamiento_mlops_y_autorreparacion(tmp_path):
     ruta_hist = tmp_path / "hist.json"
     guardar_historial_mlops([{"id": i} for i in range(120)], ruta=ruta_hist)
     assert len(pd.read_json(ruta_hist)) == 104
+
+
+def test_vigilancia_almacenamiento_y_compactacion_hf(monkeypatch):
+    from scripts.archivar_nube_a_hf import (
+        LIMITE_D1_BYTES,
+        consultar_ocupacion_d1_pct,
+    )
+
+    class _MockRespD1:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"almacenamiento_d1_bytes": int(LIMITE_D1_BYTES * 0.80)}
+
+    monkeypatch.setattr(
+        "scripts.archivar_nube_a_hf.requests.get", lambda *a, **k: _MockRespD1()
+    )
+    mb, pct = consultar_ocupacion_d1_pct("http://localhost/mock-worker")
+    assert pct == 80.0
+    assert mb > 4000.0

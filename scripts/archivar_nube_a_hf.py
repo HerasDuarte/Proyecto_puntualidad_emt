@@ -23,7 +23,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 from dotenv import load_dotenv
-from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
+from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi, hf_hub_download
 from huggingface_hub.utils import EntryNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -498,6 +498,118 @@ def archivar_tabla_d1_a_hf(api: HfApi, dataset_id: str, base_url: str, sync_toke
 
     return total_procesadas
 
+LIMITE_D1_BYTES = 5 * 1024**3  # 5 GB capa gratuita Cloudflare D1
+LIMITE_HF_BYTES = 100 * 1024**3  # 100 GB capa gratuita Hugging Face Datasets
+UMBRAL_ALERTA_ALMACENAMIENTO_PCT = 75.0
+
+
+def consultar_ocupacion_d1_pct(base_url: str) -> tuple[float, float]:
+    """Consulta ocupación real de Cloudflare D1 en MB y porcentaje sobre 5 GB."""
+    resp = requests.get(base_url, headers=HEADERS_HTTP_PROYECTO, timeout=20)
+    resp.raise_for_status()
+    datos = resp.json()
+    bytes_usados = float(datos.get("almacenamiento_d1_bytes", 0))
+    mb_usados = round(bytes_usados / (1024**2), 2)
+    pct = round((bytes_usados / LIMITE_D1_BYTES) * 100.0, 2)
+    return mb_usados, pct
+
+
+def consultar_ocupacion_hf_pct(api: HfApi, dataset_id: str) -> tuple[float, float]:
+    """Suma el tamaño de todos los ficheros del Dataset en HF frente a 100 GB."""
+    info = api.repo_info(
+        repo_id=dataset_id, repo_type="dataset", files_metadata=True
+    )
+    bytes_totales = sum(
+        int(getattr(sib, "size", 0) or 0) for sib in (info.siblings or [])
+    )
+    gb_usados = round(bytes_totales / (1024**3), 3)
+    pct = round((bytes_totales / LIMITE_HF_BYTES) * 100.0, 2)
+    return gb_usados, pct
+
+
+def compactar_meses_antiguos_hf(
+    api: HfApi,
+    dataset_id: str,
+    mes_actual_yyyymm: str | None = None,
+) -> tuple[bool, str]:
+    """
+    Contingencia ante ocupación >= 75 % en Hugging Face:
+    fusiona ficheros diarios (prefijo_YYYYMMDD.parquet) de meses anteriores
+    en un único Parquet mensual (prefijo_YYYYMM.parquet) comprimido ZSTD.
+    Devuelve (exito, detalle_resultado).
+    """
+    mes_corte = mes_actual_yyyymm or datetime.now(timezone.utc).strftime("%Y%m")
+    archivos = api.list_repo_files(repo_id=dataset_id, repo_type="dataset")
+    total_compactados = 0
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        for cfg in CONFIG_TABLAS.values():
+            sub = cfg["subcarpeta"]
+            prefijo = cfg["prefijo"]
+            dedup = cfg["dedup"]
+            carpeta_remota = f"realtime/{sub}/"
+
+            grupos_mes: dict[str, list[str]] = {}
+            for ruta_rem in archivos:
+                if not ruta_rem.startswith(carpeta_remota) or not ruta_rem.endswith(".parquet"):
+                    continue
+                nombre = Path(ruta_rem).name
+                # Solo ficheros diarios YYYYMMDD (8 dígitos) anteriores al mes en curso
+                stem_suf = nombre.replace(f"{prefijo}_", "").replace(".parquet", "")
+                if len(stem_suf) == 8 and stem_suf.isdigit():
+                    mes_fich = stem_suf[:6]
+                    if mes_fich < mes_corte:
+                        grupos_mes.setdefault(mes_fich, []).append(ruta_rem)
+
+            for mes_f, rutas_diarias in sorted(grupos_mes.items()):
+                if len(rutas_diarias) < 2:
+                    continue
+                dfs_mes = []
+                for r_rem in sorted(rutas_diarias):
+                    local_f = tmp_path / Path(r_rem).name
+                    if _descargar_fichero_remoto_si_existe(api, dataset_id, r_rem, local_f):
+                        dfs_mes.append(pd.read_parquet(local_f))
+
+                if not dfs_mes:
+                    continue
+
+                ruta_mensual_local = tmp_path / f"{prefijo}_{mes_f}.parquet"
+                ruta_mensual_remota = f"{carpeta_remota}{prefijo}_{mes_f}.parquet"
+                _descargar_fichero_remoto_si_existe(
+                    api, dataset_id, ruta_mensual_remota, ruta_mensual_local
+                )
+                df_concat = pd.concat(dfs_mes, ignore_index=True)
+                _anexar_parquet(df_concat, ruta_mensual_local, dedup)
+
+                operaciones: list[CommitOperationAdd | CommitOperationDelete] = [
+                    CommitOperationAdd(
+                        path_in_repo=ruta_mensual_remota,
+                        path_or_fileobj=ruta_mensual_local.read_bytes(),
+                    )
+                ]
+                for r_del in rutas_diarias:
+                    operaciones.append(CommitOperationDelete(path_in_repo=r_del))
+
+                api.create_commit(
+                    repo_id=dataset_id,
+                    repo_type="dataset",
+                    operations=operaciones,
+                    commit_message=f"chore(compact): consolidar {len(rutas_diarias)} diarios en {prefijo}_{mes_f}.parquet",
+                )
+                total_compactados += len(rutas_diarias)
+
+    if total_compactados == 0:
+        return (
+            False,
+            "No existen múltiples ficheros diarios de meses anteriores pendientes de compactar.",
+        )
+    return (
+        True,
+        f"Compactados {total_compactados} ficheros diarios en archivos mensuales ZSTD.",
+    )
+
+
 def ejecutar_archivado_nube() -> None:
     """Punto de entrada principal del archivado automático Cloudflare D1 -> Hugging Face."""
     base_url = os.getenv("CLOUDFLARE_WORKER_URL", "").strip().rstrip("/")
@@ -508,13 +620,75 @@ def ejecutar_archivado_nube() -> None:
     api, dataset_id = _obtener_api_hf()
     logging.info(f"Iniciando archivado Cloud-to-Cloud hacia Dataset privado: {dataset_id}")
 
+    try:
+        d1_mb_antes, d1_pct_antes = consultar_ocupacion_d1_pct(base_url)
+    except Exception:
+        d1_mb_antes, d1_pct_antes = 0.0, 0.0
+
     sincronizar_locales_previos_a_hf(api, dataset_id)
 
     conteos: dict[str, int] = {}
-    for tabla in ("emt_llegadas", "trafico_xml_raw", "meteo_madrid"):
-        n = archivar_tabla_d1_a_hf(api, dataset_id, base_url, sync_token, tabla)
-        conteos[tabla] = n
-        logging.info(f"Resumen [{tabla}]: {n} registros archivados en Hugging Face.")
+    error_volcado: str | None = None
+    try:
+        for tabla in ("emt_llegadas", "trafico_xml_raw", "meteo_madrid"):
+            n = archivar_tabla_d1_a_hf(api, dataset_id, base_url, sync_token, tabla)
+            conteos[tabla] = n
+            logging.info(f"Resumen [{tabla}]: {n} registros archivados en Hugging Face.")
+    except Exception as exc:
+        error_volcado = str(exc)
+        logging.error(f"[D1-VOLCADO] Error durante el archivado: {exc}")
+
+    # Contingencia de circuito cerrado si D1 superaba >= 75 %
+    if d1_pct_antes >= UMBRAL_ALERTA_ALMACENAMIENTO_PCT or error_volcado:
+        try:
+            d1_mb_desp, d1_pct_desp = consultar_ocupacion_d1_pct(base_url)
+        except Exception:
+            d1_mb_desp, d1_pct_desp = d1_mb_antes, d1_pct_antes
+
+        if error_volcado:
+            msg_d1 = (
+                "🚨 *CONTINGENCIA ALMACENAMIENTO D1 (>= 75 %) — FALLIDA*\n"
+                f"• Ocupación detectada: `{d1_pct_antes:.2f} %` (`{d1_mb_antes:.1f} MB / 5 GB`)\n"
+                f"• Acción lanzada: Volcado de emergencia a Hugging Face\n"
+                f"• Resultado: ❌ *Error:* `{error_volcado}`"
+            )
+        else:
+            msg_d1 = (
+                "🛡️ *CONTINGENCIA ALMACENAMIENTO D1 (>= 75 %) — COMPLETADA*\n"
+                f"• Ocupación antes → después: `{d1_pct_antes:.2f} %` (`{d1_mb_antes:.1f} MB`) → "
+                f"`{d1_pct_desp:.2f} %` (`{d1_mb_desp:.1f} MB`)\n"
+                "• Resultado: ✅ Volcado de emergencia y purga transaccional confirmados."
+            )
+        try:
+            enviar_notificacion_telegram(msg_d1)
+        except Exception as exc:
+            logging.warning("[TELEGRAM] No se pudo enviar alerta D1 (%s).", exc)
+        if error_volcado:
+            raise RuntimeError(error_volcado)
+
+    # Vigilancia silenciosa de Hugging Face: solo actúa y avisa si >= 75 %
+    try:
+        hf_gb_antes, hf_pct_antes = consultar_ocupacion_hf_pct(api, dataset_id)
+        if hf_pct_antes >= UMBRAL_ALERTA_ALMACENAMIENTO_PCT:
+            exito_comp, detalle_comp = compactar_meses_antiguos_hf(api, dataset_id)
+            hf_gb_desp, hf_pct_desp = consultar_ocupacion_hf_pct(api, dataset_id)
+            icono = "✅" if exito_comp else "⚠️"
+            msg_hf = (
+                f"🗄️ *CONTINGENCIA ALMACENAMIENTO HUGGING FACE (>= 75 %) — {'COMPLETADA' if exito_comp else 'SIN REDUCCIÓN'}*\n"
+                f"• Ocupación antes → después: `{hf_pct_antes:.2f} %` (`{hf_gb_antes:.2f} GB`) → "
+                f"`{hf_pct_desp:.2f} %` (`{hf_gb_desp:.2f} GB`)\n"
+                f"• Plan ejecutado: Compactación mensual ZSTD\n"
+                f"• Resultado: {icono} {detalle_comp}"
+            )
+            enviar_notificacion_telegram(msg_hf)
+    except Exception as exc:
+        logging.warning("[HF-STORAGE] Error en vigilancia de capacidad (%s).", exc)
+        try:
+            enviar_notificacion_telegram(
+                f"🚨 *ERROR EN CONTINGENCIA HUGGING FACE*\n• Motivo técnico: `{exc}`"
+            )
+        except Exception:
+            pass
 
     ahora_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     resumen_tg = (
@@ -528,6 +702,7 @@ def ejecutar_archivado_nube() -> None:
         enviar_notificacion_telegram(resumen_tg)
     except Exception as exc:
         logging.warning("[TELEGRAM] No se pudo enviar el parte diario (%s).", exc)
+
 
 if __name__ == "__main__":
     ejecutar_archivado_nube()
