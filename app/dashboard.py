@@ -540,8 +540,10 @@ with tab_viajero:
                                 ),
                                 1,
                             )
+                            factores_ia = str(res_ia.get("explicacion_shap", "")).strip()
                         else:
                             ia_min = emt_min
+                            factores_ia = ""
 
                         diff_min = round(ia_min - emt_min, 1)
                         if diff_min >= 2.0:
@@ -560,6 +562,7 @@ with tab_viajero:
                                 "Predicción IA (min)": ia_min,
                                 "Diferencia (min)": diff_min,
                                 "Diagnóstico IA": diag,
+                                "Factores IA": factores_ia,
                             }
                         )
 
@@ -615,6 +618,10 @@ with tab_viajero:
                                 else "off",
                             )
                             st.caption(f"Diagnóstico operativo: **{rc['Diagnóstico IA']}**")
+                            if rc["Diferencia (min)"] < 0.7:
+                                st.caption("✨ *Motivo:* Circulación fluida y frecuencia habitual")
+                            elif str(rc.get("Factores IA", "")).strip():
+                                st.caption(f"🔍 *Motivo del retraso:* {rc['Factores IA']}")
 
         st.divider()
 

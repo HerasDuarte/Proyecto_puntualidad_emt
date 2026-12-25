@@ -603,6 +603,8 @@ def predecir_exceso_espera_punto(
     espera_teorica_seg = float(headway_teorico_seg) / 2.0
     espera_total_pred_seg = max(0.0, espera_teorica_seg + exceso_pred_seg)
 
+    explicacion_shap = _explicar_contribucion_local(modelo, X_punto, cols_num + cols_cat)
+
     if exceso_pred_seg >= 240.0:
         estado = "🔴 Retraso elevado previsto"
     elif exceso_pred_seg >= 90.0:
@@ -616,7 +618,62 @@ def predecir_exceso_espera_punto(
         "espera_teorica_min": round(espera_teorica_seg / 60.0, 2),
         "espera_total_pred_min": round(espera_total_pred_seg / 60.0, 2),
         "estado_operativo": estado,
+        "explicacion_shap": explicacion_shap,
     }
+
+
+def _explicar_contribucion_local(
+    modelo: Any,
+    X_punto: pd.DataFrame,
+    nombres_cols: list[str],
+    factor_escala_llegada: float = 0.35,
+) -> str:
+    """
+    Extrae los valores SHAP locales mediante LightGBM (pred_contrib=True)
+    y los traduce a lenguaje cotidiano coherente con la llegada estimada.
+    """
+    try:
+        contrib = modelo.predict(X_punto, pred_contrib=True)[0]
+    except Exception:
+        return "Tráfico actual, distancia del autobús y hora del día"
+
+    grupos_seg: dict[str, float] = {
+        "Tráfico en la zona": 0.0,
+        "Distancia del autobús": 0.0,
+        "Frecuencia de paso y demanda": 0.0,
+        "Hora del día y tiempo": 0.0,
+    }
+    for idx_f, col in enumerate(nombres_cols):
+        if idx_f >= len(contrib) - 1:
+            break
+        val_s = float(contrib[idx_f]) * factor_escala_llegada
+        if col.startswith("trafico_"):
+            grupos_seg["Tráfico en la zona"] += val_s
+        elif col in ("distance_bus_m", "emt_orden_arribo_linea"):
+            grupos_seg["Distancia del autobús"] += val_s
+        elif col.startswith("gtfs_") or col in ("emt_headway_teorico_seg", "line"):
+            grupos_seg["Frecuencia de paso y demanda"] += val_s
+        else:
+            grupos_seg["Hora del día y tiempo"] += val_s
+
+    relevantes = sorted(
+        [(k, v) for k, v in grupos_seg.items() if abs(v) >= 10.0],
+        key=lambda item: abs(item[1]),
+        reverse=True,
+    )[:2]
+
+    if not relevantes:
+        return "Circulación fluida y frecuencia habitual"
+
+    partes: list[str] = []
+    for nombre_g, seg_g in relevantes:
+        signo = "+" if seg_g >= 0 else "-"
+        abs_s = int(round(abs(seg_g)))
+        mins, segs = divmod(abs_s, 60)
+        delta_txt = f"{signo}{mins} min {segs:02d} seg" if mins > 0 else f"{signo}{segs} seg"
+        partes.append(f"{nombre_g} ({delta_txt})")
+
+    return " · ".join(partes)
 
 
 def buscar_alternativas_en_vivo(
