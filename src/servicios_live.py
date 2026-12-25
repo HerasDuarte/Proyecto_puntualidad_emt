@@ -260,3 +260,56 @@ def evaluar_salud_fuentes(
         "trafico": {"ok": traf_ok, "mensaje": msg_traf},
         "meteo": {"ok": met_ok, "mensaje": msg_met},
     }
+
+
+def registrar_prediccion_online(
+    *,
+    stop_id: str,
+    line: str,
+    destination: str,
+    distance_bus_m: float,
+    pred_emt_seg: float,
+    pred_ia_seg: float,
+    modelo_version: str = "LightGBM",
+) -> bool:
+    """
+    Envía de forma silenciosa y no bloqueante la predicción emitida en vivo
+    al Worker de Cloudflare D1 para cruzarla posteriormente con la llegada real.
+    """
+    try:
+        resp = requests.post(
+            f"{URL_API_BASE}/api/registrar-prediccion",
+            json={
+                "stop_id": str(stop_id).strip(),
+                "line": str(line).strip().upper(),
+                "destination": str(destination).strip(),
+                "distance_bus_m": float(distance_bus_m),
+                "pred_emt_seg": float(pred_emt_seg),
+                "pred_ia_seg": float(pred_ia_seg),
+                "modelo_version": str(modelo_version).strip(),
+            },
+            headers=HEADERS_HTTP_PROYECTO,
+            timeout=3,
+        )
+        return bool(resp.ok)
+    except Exception:
+        return False
+
+def fetch_evaluacion_online() -> dict[str, Any]:
+    """Consulta en Cloudflare D1 la precisión real medida en vivo (EMT vs. IA)."""
+    try:
+        resp = requests.get(
+            f"{URL_API_BASE}/api/evaluacion-online",
+            headers=HEADERS_HTTP_PROYECTO,
+            timeout=10,
+        )
+        resp.raise_for_status()
+        return resp.json()
+    except Exception:
+        return {
+            "total_registradas": 0,
+            "total_validadas": 0,
+            "mae_emt_vivo_seg": None,
+            "mae_ia_vivo_seg": None,
+            "ultimas_validadas": [],
+        }

@@ -25,6 +25,7 @@ from src.servicios_live import (  # noqa: E402
     evaluar_salud_fuentes,
     fetch_catalogo_gtfs,
     fetch_datos_en_vivo,
+    fetch_evaluacion_online,
     fetch_historial_gtfs,
     fetch_historico_tension,
     fetch_tension_hoy,
@@ -406,6 +407,7 @@ with tab_mlops:
     archivo_champ = "nivel_3_meteo_emt_exceso_espera_seg.joblib"
     estrategia_champ = "entrenamiento_inicial"
     actualizado_champ = None
+    linaje_champ: dict[str, Any] = {}
 
     if puntero_champ.exists():
         try:
@@ -415,6 +417,7 @@ with tab_mlops:
             archivo_champ = str(info_champ.get("archivo_joblib", archivo_champ))
             estrategia_champ = str(info_champ.get("estrategia", estrategia_champ))
             actualizado_champ = info_champ.get("actualizado_utc")
+            linaje_champ = info_champ.get("linaje_datos") or {}
         except Exception:
             pass
 
@@ -436,6 +439,15 @@ with tab_mlops:
                 "Acierto banda ±2 min",
                 f"{m_test.get('pct_dentro_2min', 0.0):.2f} %",
             )
+            if linaje_champ:
+                st.info(
+                    f"🧬 **Linaje del Modelo:** GTFS `{linaje_champ.get('gtfs_version_tag', '-')}` · "
+                    f"Ventana Silver: `{linaje_champ.get('silver_fecha_inicio', '-')}` → "
+                    f"`{linaje_champ.get('silver_fecha_fin', '-')}` "
+                    f"(`{linaje_champ.get('silver_filas_entrenamiento', 0):,}` filas · "
+                    f"`{linaje_champ.get('total_variables_modelo', 0)}` variables) · "
+                    f"Commit: `{linaje_champ.get('git_commit_sha', '-')}`".replace(",", ".")
+                )
         except Exception as exc_m:
             st.error(f"Error al inspeccionar artefacto ganador: {exc_m}")
     else:
@@ -456,6 +468,39 @@ with tab_mlops:
                 )
         except Exception:
             pass
+
+    st.divider()
+    st.markdown("#### 🎯 Evaluación Real en Vivo (Ground Truth Loop — EMT vs. IA)")
+    eval_live = fetch_evaluacion_online()
+    tot_reg = int(eval_live.get("total_registradas", 0))
+    tot_val = int(eval_live.get("total_validadas", 0))
+    mae_emt_v = eval_live.get("mae_emt_vivo_seg")
+    mae_ia_v = eval_live.get("mae_ia_vivo_seg")
+
+    e1, e2, e3, e4 = st.columns(4)
+    e1.metric("Predicciones registradas", f"{tot_reg:,}".replace(",", "."))
+    e2.metric("Validadas en parada", f"{tot_val:,}".replace(",", "."))
+    e3.metric(
+        "MAE EMT Oficial en vivo",
+        f"{mae_emt_v:.1f} s" if mae_emt_v is not None else "Pendiente muestra",
+    )
+    e4.metric(
+        "MAE Modelo IA en vivo",
+        f"{mae_ia_v:.1f} s" if mae_ia_v is not None else "Pendiente muestra",
+        delta=(
+            f"{mae_ia_v - mae_emt_v:+.1f} s vs EMT"
+            if (mae_ia_v is not None and mae_emt_v is not None)
+            else None
+        ),
+        delta_color="inverse",
+    )
+    ult_val = eval_live.get("ultimas_validadas") or []
+    if ult_val:
+        st.dataframe(pd.DataFrame(ult_val), width="stretch", hide_index=True)
+    else:
+        st.caption(
+            "Las consultas de la App Ciudadana se cruzan automáticamente cuando el autobús alcanza la parada para auditar el error real en calle."
+        )
 
     st.divider()
     ruta_metricas = ROOT_DIR / "models" / "metricas_comparativas.parquet"

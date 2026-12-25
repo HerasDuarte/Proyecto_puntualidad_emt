@@ -270,6 +270,62 @@ def _ejecutar_pipeline_entrenamiento(auto_tuning: bool = False) -> None:
         env=env_sub,
         check=True,
     )
+
+def _construir_linaje_modelo(
+    archivo_joblib: str,
+    n_filas_silver: int,
+    ruta_silver: Path = RUTA_CAPA_SILVER,
+) -> dict[str, Any]:
+    """Recopila metadatos de trazabilidad (GTFS, fechas Silver, features y commit SHA)."""
+    fecha_min, fecha_max = None, None
+    if ruta_silver.exists():
+        try:
+            df_s = pd.read_parquet(ruta_silver, columns=["timestamp_captura_utc"])
+            ts = pd.to_datetime(df_s["timestamp_captura_utc"], utc=True, errors="coerce").dropna()
+            if not ts.empty:
+                fecha_min = ts.min().strftime("%Y-%m-%d")
+                fecha_max = ts.max().strftime("%Y-%m-%d")
+        except Exception:
+            pass
+
+    versiones_gtfs = sorted(
+        (DIR_PROCESSED / "versiones_gtfs").glob("maestro_gtfs_*.parquet")
+    )
+    gtfs_tag = (
+        versiones_gtfs[-1].stem.replace("maestro_gtfs_", "")
+        if versiones_gtfs
+        else "gtfs_nube_vigente"
+    )
+
+    n_features = 0
+    ruta_art = DIR_MODELS / archivo_joblib
+    if ruta_art.exists():
+        try:
+            art = cargar_artefacto_modelo(ruta_art)
+            n_features = len(art.get("columnas_num", [])) + len(
+                art.get("columnas_cat", [])
+            )
+        except Exception:
+            pass
+
+    try:
+        commit_sha = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(ROOT_DIR),
+            text=True,
+        ).strip()
+    except Exception:
+        commit_sha = "desconocido"
+
+    return {
+        "gtfs_version_tag": gtfs_tag,
+        "silver_fecha_inicio": fecha_min,
+        "silver_fecha_fin": fecha_max,
+        "silver_filas_entrenamiento": n_filas_silver,
+        "total_variables_modelo": n_features,
+        "git_commit_sha": commit_sha,
+    }
+
 def ejecutar_ciclo_mlops() -> dict[str, Any]:
     ahora_iso = datetime.now(timezone.utc).isoformat()
     historial = cargar_historial_mlops()
@@ -335,12 +391,15 @@ def ejecutar_ciclo_mlops() -> dict[str, Any]:
     )
 
     if promovido and candidato is not None:
+        linaje = _construir_linaje_modelo(candidato["archivo_joblib"], n_filas)
         nuevo_champ = {
             **candidato,
             "actualizado_utc": ahora_iso,
             "estrategia": estrategia,
             "filas_entrenamiento": n_filas,
+            "linaje_datos": linaje,
         }
+
         RUTA_MODELO_ACTIVO.write_text(
             json.dumps(nuevo_champ, ensure_ascii=False, indent=2), encoding="utf-8"
         )

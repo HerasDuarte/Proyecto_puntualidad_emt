@@ -35,6 +35,7 @@ from src.servicios_live import (  # noqa: E402
     fetch_parada_en_vivo,
     fetch_trafico_en_vivo,
     obtener_config_hf,
+    registrar_prediccion_online,
 )
 from src.utils import (  # noqa: E402
     calcular_distancia_haversine,
@@ -579,6 +580,16 @@ with tab_viajero:
 
                     ahora_mad_dt = datetime.now(ZoneInfo("Europe/Madrid"))
                     df_res_viajero = pd.DataFrame(filas_tabla)
+                    if not df_res_viajero.empty:
+                        primera_f = df_res_viajero.iloc[0]
+                        registrar_prediccion_online(
+                            stop_id=str(stop_sel),
+                            line=str(primera_f["Línea"]),
+                            destination=str(primera_f["Destino"]),
+                            distance_bus_m=float(primera_f["Distancia (m)"]),
+                            pred_emt_seg=float(primera_f["Tiempo EMT Oficial (min)"]) * 60.0,
+                            pred_ia_seg=float(primera_f["Predicción IA (min)"]) * 60.0,
+                        )
 
                     if mostrando_otras:
                         st.markdown(

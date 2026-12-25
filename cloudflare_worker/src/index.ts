@@ -1080,6 +1080,133 @@ export default {
       );
     }
 
+        if (url.pathname === "/api/registrar-prediccion" && request.method === "POST") {
+      try {
+        await env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS predicciones_online (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp_consulta_utc TEXT NOT NULL,
+            stop_id TEXT NOT NULL,
+            line TEXT NOT NULL,
+            destination TEXT,
+            distance_bus_m REAL,
+            pred_emt_seg REAL NOT NULL,
+            pred_ia_seg REAL NOT NULL,
+            modelo_version TEXT,
+            llegada_real_utc TEXT,
+            tiempo_real_seg REAL,
+            error_emt_seg REAL,
+            error_ia_seg REAL
+          )`
+        ).run();
+
+        const body: any = await request.json();
+        const ahoraIso = new Date().toISOString();
+        const ahoraMs = Date.now();
+        const stopId = String(body.stop_id || "").trim();
+        const line = String(body.line || "").trim().toUpperCase();
+        const destination = String(body.destination || "").trim();
+        const distM = Number(body.distance_bus_m ?? 0);
+        const predEmt = Number(body.pred_emt_seg ?? 0);
+        const predIa = Number(body.pred_ia_seg ?? 0);
+        const modeloVer = String(body.modelo_version || "LightGBM").trim();
+
+        if (!stopId || !line || predEmt <= 0 || predIa <= 0) {
+          return Response.json({ ok: false, error: "Datos incompletos" }, { status: 400 });
+        }
+
+        // 1) Si el bus actual está llegando (<= 60 s o <= 150 m), cerrar predicciones previas de esa parada/línea
+        if (predEmt <= 60 || (distM > 0 && distM <= 150)) {
+          const pendientes: any = await env.DB.prepare(
+            `SELECT id, timestamp_consulta_utc, pred_emt_seg, pred_ia_seg
+             FROM predicciones_online
+             WHERE stop_id = ? AND line = ? AND llegada_real_utc IS NULL
+             ORDER BY id DESC LIMIT 5`
+          )
+            .bind(stopId, line)
+            .all();
+
+          for (const row of pendientes.results || []) {
+            const t0Ms = Date.parse(String(row.timestamp_consulta_utc));
+            const realSeg = (ahoraMs - t0Ms) / 1000.0 + predEmt;
+            if (realSeg >= 90 && realSeg <= 3600) {
+              const errEmt = Math.abs(Number(row.pred_emt_seg) - realSeg);
+              const errIa = Math.abs(Number(row.pred_ia_seg) - realSeg);
+              await env.DB.prepare(
+                `UPDATE predicciones_online
+                 SET llegada_real_utc = ?, tiempo_real_seg = ?, error_emt_seg = ?, error_ia_seg = ?
+                 WHERE id = ?`
+              )
+                .bind(ahoraIso, Math.round(realSeg), Math.round(errEmt), Math.round(errIa), row.id)
+                .run();
+            }
+          }
+        }
+
+        // 2) Registrar nueva predicción si el bus está a > 2 min (evita duplicar la misma consulta)
+        if (predEmt >= 120) {
+          await env.DB.prepare(
+            `INSERT INTO predicciones_online
+             (timestamp_consulta_utc, stop_id, line, destination, distance_bus_m, pred_emt_seg, pred_ia_seg, modelo_version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(ahoraIso, stopId, line, destination, distM, predEmt, predIa, modeloVer)
+            .run();
+
+          // Mantener acotada la tabla a las últimas 5.000 predicciones
+          await env.DB.prepare(
+            `DELETE FROM predicciones_online
+             WHERE id NOT IN (SELECT id FROM predicciones_online ORDER BY id DESC LIMIT 5000)`
+          ).run();
+        }
+
+        return Response.json({ ok: true });
+      } catch (err: any) {
+        return Response.json({ ok: false, error: err?.message || String(err) }, { status: 500 });
+      }
+    }
+
+    if (url.pathname === "/api/evaluacion-online") {
+      try {
+        const stats: any = await env.DB.prepare(
+          `SELECT
+             COUNT(*) as total_registradas,
+             SUM(CASE WHEN llegada_real_utc IS NOT NULL THEN 1 ELSE 0 END) as total_validadas,
+             AVG(error_emt_seg) as mae_emt_seg,
+             AVG(error_ia_seg) as mae_ia_seg
+           FROM predicciones_online`
+        ).first();
+
+        const ultimas: any = await env.DB.prepare(
+          `SELECT timestamp_consulta_utc, stop_id, line, destination,
+                  ROUND(pred_emt_seg / 60.0, 1) as pred_emt_min,
+                  ROUND(pred_ia_seg / 60.0, 1) as pred_ia_min,
+                  ROUND(tiempo_real_seg / 60.0, 1) as real_min,
+                  ROUND(error_emt_seg / 60.0, 1) as error_emt_min,
+                  ROUND(error_ia_seg / 60.0, 1) as error_ia_min
+           FROM predicciones_online
+           WHERE llegada_real_utc IS NOT NULL
+           ORDER BY id DESC LIMIT 20`
+        ).all();
+
+        return Response.json({
+          total_registradas: Number(stats?.total_registradas ?? 0),
+          total_validadas: Number(stats?.total_validadas ?? 0),
+          mae_emt_vivo_seg: stats?.mae_emt_seg != null ? Number(Number(stats.mae_emt_seg).toFixed(1)) : null,
+          mae_ia_vivo_seg: stats?.mae_ia_seg != null ? Number(Number(stats.mae_ia_seg).toFixed(1)) : null,
+          ultimas_validadas: ultimas?.results || [],
+        });
+      } catch {
+        return Response.json({
+          total_registradas: 0,
+          total_validadas: 0,
+          mae_emt_vivo_seg: null,
+          mae_ia_vivo_seg: null,
+          ultimas_validadas: [],
+        });
+      }
+    }
+
     const estado: any = await env.DB.prepare("SELECT id, fecha_cuota_utc, session_id, peticiones_realizadas, indice_parada_actual, en_pausa_cuota, token_expira_utc, ultima_actualizacion_utc FROM estado_cuota WHERE id = 1").first();
     const cEmt: any = await env.DB.prepare("SELECT COUNT(*) as total FROM emt_llegadas").first();
     const cTraf: any = await env.DB.prepare("SELECT COUNT(*) as total FROM trafico_xml_raw").first();

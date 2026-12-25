@@ -1703,3 +1703,57 @@ def test_empaquetar_backup_mensual_release(tmp_path):
     assert res[0]["ficheros_parquet"] == 1
     assert res[1]["mes"] == "202612"
     assert res[1]["ficheros_parquet"] == 2
+
+
+def test_xai_local_y_evaluacion_online(monkeypatch):
+    from src.modelos import cargar_artefacto_modelo, predecir_exceso_espera_punto
+    from src.servicios_live import fetch_evaluacion_online, registrar_prediccion_online
+
+    art = cargar_artefacto_modelo("models/nivel_3_meteo_emt_exceso_espera_seg.joblib")
+    pred = predecir_exceso_espera_punto(
+        art,
+        line="027",
+        tipo_jornada="LABORABLE",
+        hora_decimal_madrid=19.5,
+        headway_teorico_seg=480.0,
+        distance_bus_m=1800.0,
+        distancia_centro_km0_m=2500.0,
+        en_alta_densidad_m30=True,
+        hub_conectividad_parada=6,
+        trafico_carga_entorno=65.0,
+        trafico_n_sensores_radio=12,
+        trafico_dist_sensor_cercano_m=120.0,
+    )
+    assert "explicacion_shap" in pred
+    assert isinstance(pred["explicacion_shap"], str)
+    assert "GTFS" not in pred["explicacion_shap"]
+
+    class _MockRespOk:
+        ok = True
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "total_registradas": 12,
+                "total_validadas": 4,
+                "mae_emt_vivo_seg": 115.0,
+                "mae_ia_vivo_seg": 88.5,
+                "ultimas_validadas": [],
+            }
+
+    monkeypatch.setattr("src.servicios_live.requests.post", lambda *a, **k: _MockRespOk())
+    monkeypatch.setattr("src.servicios_live.requests.get", lambda *a, **k: _MockRespOk())
+
+    assert registrar_prediccion_online(
+        stop_id="51",
+        line="027",
+        destination="EMBAJADORES",
+        distance_bus_m=1500.0,
+        pred_emt_seg=600.0,
+        pred_ia_seg=660.0,
+    )
+    ev = fetch_evaluacion_online()
+    assert ev["total_validadas"] == 4
+    assert ev["mae_ia_vivo_seg"] == 88.5

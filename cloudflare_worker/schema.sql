@@ -56,3 +56,22 @@ CREATE TABLE IF NOT EXISTS estado_cuota_web (
     peticiones_realizadas INTEGER NOT NULL DEFAULT 0,
     ultima_actualizacion_utc TEXT
 );
+
+CREATE TABLE IF NOT EXISTS predicciones_online (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  timestamp_consulta_utc TEXT NOT NULL,
+  stop_id TEXT NOT NULL,
+  line TEXT NOT NULL,
+  destination TEXT,
+  distance_bus_m REAL,
+  pred_emt_seg REAL NOT NULL,
+  pred_ia_seg REAL NOT NULL,
+  modelo_version TEXT,
+  llegada_real_utc TEXT,
+  tiempo_real_seg REAL,
+  error_emt_seg REAL,
+  error_ia_seg REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pred_online_pendientes
+  ON predicciones_online (stop_id, line, llegada_real_utc);
