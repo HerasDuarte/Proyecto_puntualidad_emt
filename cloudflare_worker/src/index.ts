@@ -447,12 +447,50 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
 
   const resultados: ResultadoParada[] = [];
 
+  // Buscar paradas con predicciones ciudadanas que ya estén en su ventana final de llegada (-3 min)
+  const paradasSeguimiento: string[] = [];
+  try {
+    const pendSnap: any = await env.DB.prepare(
+      `SELECT id, stop_id, timestamp_consulta_utc, pred_emt_seg, pred_ia_seg
+       FROM predicciones_online
+       WHERE llegada_real_utc IS NULL
+       ORDER BY id ASC LIMIT 20`
+    ).all();
+
+    const ahoraMs = ahora.getTime();
+    for (const p of pendSnap?.results || []) {
+      const t0Ms = Date.parse(String(p.timestamp_consulta_utc));
+      const transcurridoSeg = (ahoraMs - t0Ms) / 1000.0;
+      if (transcurridoSeg > 2400) {
+        await env.DB.prepare("DELETE FROM predicciones_online WHERE id = ?").bind(p.id).run();
+        continue;
+      }
+      const umbralInicioSeg = Math.max(
+        60,
+        Math.min(Number(p.pred_emt_seg), Number(p.pred_ia_seg)) - 180
+      );
+      const sId = String(p.stop_id).trim();
+      if (transcurridoSeg >= umbralInicioSeg && sId && !paradasSeguimiento.includes(sId)) {
+        paradasSeguimiento.push(sId);
+      }
+    }
+  } catch {
+    // Si aún no existe la tabla predicciones_online, continúa sin afectar la captura
+  }
+
+  const loteCompleto: (string | number)[] = [...paradasSeguimiento.slice(0, 3)];
+  let offsetRotacion = 0;
+  while (loteCompleto.length < nConsultas) {
+    const candidata = PARADAS_ESTRATIFICADAS[(idxInicial + offsetRotacion) % totalParadas];
+    offsetRotacion++;
+    if (!loteCompleto.includes(String(candidata)) && !loteCompleto.includes(candidata)) {
+      loteCompleto.push(candidata);
+    }
+  }
+
   // Ejecución en micro-lotes de 5 para no disparar bloqueos anti-DDoS de la EMT
-  for (let i = 0; i < nConsultas; i += 5) {
-    const tamSub = Math.min(5, nConsultas - i);
-    const subLote = Array.from({ length: tamSub }, (_, k) =>
-      PARADAS_ESTRATIFICADAS[(idxInicial + i + k) % totalParadas]
-    );
+  for (let i = 0; i < loteCompleto.length; i += 5) {
+    const subLote = loteCompleto.slice(i, i + 5);
 
     const resSub = await Promise.all(
       subLote.map((stopId) =>
@@ -501,6 +539,68 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
           bus.isHead != null ? String(bus.isHead) : null
         )
       );
+    }
+  }
+
+  // Cerrar validaciones Ground Truth pendientes en las paradas consultadas en este pulso
+  if (paradasSeguimiento.length > 0) {
+    try {
+      const ahoraMs = ahora.getTime();
+      for (const res of exitosas) {
+        const stopStr = String(res.stopId).trim();
+        if (!paradasSeguimiento.includes(stopStr)) continue;
+
+        const pendStop: any = await env.DB.prepare(
+          `SELECT id, line, timestamp_consulta_utc, pred_emt_seg, pred_ia_seg
+           FROM predicciones_online
+           WHERE stop_id = ? AND llegada_real_utc IS NULL`
+        )
+          .bind(stopStr)
+          .all();
+
+        for (const p of pendStop?.results || []) {
+          const lineaObj = String(p.line || "").trim().toUpperCase();
+          const t0Ms = Date.parse(String(p.timestamp_consulta_utc));
+          const transcurridoSeg = (ahoraMs - t0Ms) / 1000.0;
+          const busesLinea = res.arrives.filter(
+            (b: any) => String(b.line ?? "").trim().toUpperCase() === lineaObj
+          );
+
+          let realSeg: number | null = null;
+          const primerBus = busesLinea[0];
+          if (primerBus) {
+            const estSec = Number(primerBus.estimateArrive ?? 9999);
+            const distM = Number(primerBus.DistanceBus ?? 9999);
+            if (estSec <= 75 || distM <= 180) {
+              realSeg = transcurridoSeg + Math.max(0, estSec);
+            } else if (
+              transcurridoSeg >= Math.max(Number(p.pred_emt_seg), Number(p.pred_ia_seg)) + 90 &&
+              estSec > 240
+            ) {
+              // El autobús seguido pasó entre el pulso anterior (-3 min) y este pulso
+              realSeg = Math.max(60, transcurridoSeg - 90);
+            }
+          } else if (
+            transcurridoSeg >= Math.max(Number(p.pred_emt_seg), Number(p.pred_ia_seg)) + 120
+          ) {
+            realSeg = Math.max(60, transcurridoSeg - 90);
+          }
+
+          if (realSeg !== null && realSeg >= 60 && realSeg <= 3600) {
+            const errEmt = Math.abs(Number(p.pred_emt_seg) - realSeg);
+            const errIa = Math.abs(Number(p.pred_ia_seg) - realSeg);
+            await env.DB.prepare(
+              `UPDATE predicciones_online
+               SET llegada_real_utc = ?, tiempo_real_seg = ?, error_emt_seg = ?, error_ia_seg = ?
+               WHERE id = ?`
+            )
+              .bind(ahoraIso, Math.round(realSeg), Math.round(errEmt), Math.round(errIa), p.id)
+              .run();
+          }
+        }
+      }
+    } catch {
+      // No interrumpir el guardado principal si falla el cruce online
     }
   }
 
