@@ -663,7 +663,11 @@ with tab_viajero:
                                  st.caption(f"🔍 *Motivo del retraso:* {rc['Factores IA']}")
                             if str(rc.get("Ocupación estimada", "")).strip():
                                  st.caption(f"👥 *Ocupación orientativa:* {rc['Ocupación estimada']}")
-
+                    st.caption(
+                        "ℹ️ *Nota metodológica:* EMT OpenData no publica el aforo real a bordo; "
+                        "la ocupación orientativa se estima a partir del intervalo acumulado respecto "
+                        "a la frecuencia teórica, franja punta, lluvia y densidad M-30."
+                    )
         st.divider()
 
         st.subheader(f"Trazado de la Línea {linea_sel}, Tráfico en Ruta y Destino")

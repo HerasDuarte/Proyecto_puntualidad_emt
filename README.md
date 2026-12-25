@@ -97,7 +97,7 @@ El frontal interactivo se estructura en dos aplicaciones independientes sobre un
 
 #### 1. 🌐 App Pública Ciudadana (`app/dashboard.py`)
 Desplegada en [proyecto-emt-madrid-live.streamlit.app](https://proyecto-emt-madrid-live.streamlit.app/) con dos vistas enfocadas al viajero:
-- **🚌 Tu Parada y Predicción en Vivo:** Selección encadenada de parada de subida, línea EMT y parada de bajada del recorrido; consulta bajo demanda (`/api/parada`) mostrando cara a cara la **Predicción EMT** y la **Predicción Modelo IA (LightGBM)** con hora estimada de paso, diagnóstico operativo y mapa de ruta con congestión del corredor.
+- **🚌 Tu Parada y Predicción en Vivo:** Selección encadenada de parada de subida, línea EMT y parada de bajada del recorrido; consulta bajo demanda (`/api/parada`) mostrando cara a cara la **Predicción EMT** y la **Predicción Modelo IA (LightGBM)** con hora estimada de paso, diagnóstico operativo, motivo explicativo local SHAP en lenguaje cotidiano (`pred_contrib=True`), indicador orientativo de ocupación (*Crowding Proxy* calculado por acumulación de intervalo, hora punta, lluvia y densidad M-30, dado que EMT OpenData no publica el aforo real a bordo) y mapa de ruta con congestión del corredor.
 
 - **🚦 Tráfico en Vivo (Madrid):** Mapa de calor continuo de los sensores urbanos (`/api/trafico-live`) con filtros por nivel de carga vial (`>= 50 %`, `>= 25 %` y todos).
 

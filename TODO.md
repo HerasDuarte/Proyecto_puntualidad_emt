@@ -51,7 +51,7 @@ Registro operativo de tareas de ingeniería de datos, captura en tiempo real y m
 > * **Explicabilidad SHAP Ciudadana, Linaje Completo, Ground Truth Loop Online y `42` Tests (`25/12/2026`):**
 >   * *Explicabilidad Local (`src/modelos.py` + `app/dashboard.py`):* Integrados valores SHAP nativos (`pred_contrib=True` en LightGBM) traducidos a lenguaje cotidiano (*Tráfico en la zona*, *Distancia del autobús*, *Frecuencia de paso y demanda*, *Hora del día y tiempo*) en cada tarjeta ciudadana.
 >   * *Linaje y Auditoría Real en Vivo (`scripts/reentrenar_ciclo_mlops.py` + `cloudflare_worker/src/index.ts` + `app/monitor_sistema.py`):* Incorporado `linaje_datos` en `models/modelo_activo.json`, tabla `predicciones_online` en Cloudflare D1 (`/api/registrar-prediccion` y `/api/evaluacion-online`) para medir cara a cara `MAE` EMT vs. `MAE` IA en producción y **`42` pruebas en verde**.
-
+>   * *Indicador Orientativo de Ocupación y Transparencia Metodológica (`app/dashboard.py`):* Añadida estimación heurística de ocupación (*Crowding Proxy*: Baja/Media/Alta por acumulación de intervalo, hora punta, lluvia y densidad M-30) con nota explícita tanto en la interfaz ciudadana como en `README.md` sobre la ausencia de telemetría de aforo a bordo en MobilityLabs OpenData.
 
 
 
