@@ -594,13 +594,14 @@ const LIMITE_D1_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB capa gratuita D1
 const UMBRAL_D1_PCT = 75.0;
 
 async function obtenerOcupacionD1(env: Env): Promise<{ bytesUsados: number; pctUsado: number }> {
-  const pCount: any = await env.DB.prepare("PRAGMA page_count").first();
-  const pSize: any = await env.DB.prepare("PRAGMA page_size").first();
-  const pages = Number(pCount?.page_count ?? 0);
-  const size = Number(pSize?.page_size ?? 4096);
-  const bytesUsados = pages * size;
-  const pctUsado = Number(((bytesUsados / LIMITE_D1_BYTES) * 100).toFixed(2));
-  return { bytesUsados, pctUsado };
+  try {
+    const resMeta: any = await env.DB.prepare("SELECT 1").run();
+    const bytesUsados = Number(resMeta?.meta?.size_after ?? 0);
+    const pctUsado = Number(((bytesUsados / LIMITE_D1_BYTES) * 100).toFixed(2));
+    return { bytesUsados, pctUsado };
+  } catch {
+    return { bytesUsados: 0, pctUsado: 0 };
+  }
 }
 
 async function vigilarAlmacenamientoD1(env: Env, ahoraIso: string): Promise<void> {
