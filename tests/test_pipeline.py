@@ -1681,3 +1681,25 @@ def test_vigilancia_almacenamiento_y_compactacion_hf(monkeypatch):
     mb, pct = consultar_ocupacion_d1_pct("http://localhost/mock-worker")
     assert pct == 80.0
     assert mb > 4000.0
+
+
+def test_empaquetar_backup_mensual_release(tmp_path):
+    import pandas as pd
+
+    from scripts.empaquetar_backup_mensual import construir_zips_mensuales
+
+    dir_rt = tmp_path / "realtime"
+    (dir_rt / "emt").mkdir(parents=True)
+    (dir_rt / "meteo").mkdir(parents=True)
+
+    pd.DataFrame({"a": [1, 2]}).to_parquet(dir_rt / "emt" / "emt_20261201.parquet")
+    pd.DataFrame({"a": [3, 4]}).to_parquet(dir_rt / "emt" / "emt_20261202.parquet")
+    pd.DataFrame({"b": [5]}).to_parquet(dir_rt / "meteo" / "meteo_20261130.parquet")
+
+    dir_out = tmp_path / "out_zips"
+    res = construir_zips_mensuales(dir_realtime=dir_rt, dir_salida=dir_out)
+    assert len(res) == 2
+    assert res[0]["mes"] == "202611"
+    assert res[0]["ficheros_parquet"] == 1
+    assert res[1]["mes"] == "202612"
+    assert res[1]["ficheros_parquet"] == 2

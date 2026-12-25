@@ -54,3 +54,18 @@ jobs:
             git pull --rebase
             git push
           fi
+      - name: Empaquetar y subir réplica mensual a GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python -m scripts.empaquetar_backup_mensual
+          if ls tmp_backups_release/backup_datalake_*.zip 1> /dev/null 2>&1; then
+            gh release view backup-datalake-emt >/dev/null 2>&1 || \
+              gh release create backup-datalake-emt \
+                --title "Backup Data Lake EMT Madrid (Parquet ZSTD)" \
+                --notes "Réplica semanal automatizada del Data Lake histórico (Hugging Face -> GitHub Releases)."
+            gh release upload backup-datalake-emt tmp_backups_release/backup_datalake_*.zip --clobber
+            echo "Réplica verificada en GitHub Releases (backup-datalake-emt)."
+          fi
