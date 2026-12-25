@@ -630,51 +630,47 @@ def _explicar_contribucion_local(
 ) -> str:
     """
     Extrae los valores SHAP locales mediante LightGBM (pred_contrib=True)
-    y los traduce a lenguaje cotidiano coherente con la llegada estimada.
+    y los traduce a lenguaje cotidiano inmediato para el viajero.
     """
     try:
         contrib = modelo.predict(X_punto, pred_contrib=True)[0]
     except Exception:
-        return "Tráfico actual, distancia del autobús y hora del día"
+        return "Tráfico actual y distancia del autobús en recorrido"
 
     grupos_seg: dict[str, float] = {
-        "Tráfico en la zona": 0.0,
-        "Distancia del autobús": 0.0,
-        "Frecuencia de paso y demanda": 0.0,
-        "Hora del día y tiempo": 0.0,
+        "tráfico denso en la zona": 0.0,
+        "autobús aún lejos en recorrido": 0.0,
+        "intervalo largo entre autobuses": 0.0,
+        "alta demanda en esta franja": 0.0,
     }
     for idx_f, col in enumerate(nombres_cols):
         if idx_f >= len(contrib) - 1:
             break
         val_s = float(contrib[idx_f]) * factor_escala_llegada
         if col.startswith("trafico_"):
-            grupos_seg["Tráfico en la zona"] += val_s
+            grupos_seg["tráfico denso en la zona"] += val_s
         elif col in ("distance_bus_m", "emt_orden_arribo_linea"):
-            grupos_seg["Distancia del autobús"] += val_s
+            grupos_seg["autobús aún lejos en recorrido"] += val_s
         elif col.startswith("gtfs_") or col in ("emt_headway_teorico_seg", "line"):
-            grupos_seg["Frecuencia de paso y demanda"] += val_s
+            grupos_seg["intervalo largo entre autobuses"] += val_s
         else:
-            grupos_seg["Hora del día y tiempo"] += val_s
+            grupos_seg["alta demanda en esta franja"] += val_s
 
     relevantes = sorted(
-        [(k, v) for k, v in grupos_seg.items() if abs(v) >= 10.0],
-        key=lambda item: abs(item[1]),
+        [(k, v) for k, v in grupos_seg.items() if v >= 10.0],
+        key=lambda item: item[1],
         reverse=True,
     )[:2]
 
     if not relevantes:
-        return "Circulación fluida y frecuencia habitual"
+        return "Retraso acumulado en el recorrido"
 
-    partes: list[str] = []
-    for nombre_g, seg_g in relevantes:
-        signo = "+" if seg_g >= 0 else "-"
-        abs_s = int(round(abs(seg_g)))
-        mins, segs = divmod(abs_s, 60)
-        delta_txt = f"{signo}{mins} min {segs:02d} seg" if mins > 0 else f"{signo}{segs} seg"
-        partes.append(f"{nombre_g} ({delta_txt})")
+    frases = [relevantes[0][0].capitalize()]
+    if len(relevantes) == 2:
+        conector = " e " if relevantes[1][0].startswith("i") else " y "
+        frases.append(conector + relevantes[1][0])
 
-    return " · ".join(partes)
-
+    return "".join(frases)
 
 def buscar_alternativas_en_vivo(
     *,
