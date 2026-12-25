@@ -1603,3 +1603,60 @@ def test_servicios_live_y_salud_fuentes(monkeypatch):
     assert ts_tr == ahora_iso
     assert len(df_tr) == 1
     assert int(df_tr.iloc[0]["carga"]) == 62
+
+
+def test_reentrenamiento_mlops_y_autorreparacion(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    import pandas as pd
+
+    from scripts.reentrenar_ciclo_mlops import (
+        aplicar_ventana_y_saneamiento_silver,
+        diagnosticar_evolucion_modelo,
+        guardar_historial_mlops,
+    )
+
+    # 1. Diagnóstico de evolución: OPTIMA, ESTANCADA y DEGRADADA
+    est_opt, rech_opt = diagnosticar_evolucion_modelo([], 94.0, 96.0, 0.89)
+    assert est_opt == "OPTIMA"
+    assert rech_opt == 0
+
+    hist_est = [{"mae_test_seg": 95.1}, {"mae_test_seg": 95.0}]
+    est_pla, _ = diagnosticar_evolucion_modelo(hist_est, 95.2, 95.0, 0.885)
+    assert est_pla == "ESTANCADA"
+
+    hist_rej = [{"accion": "RECHAZADO"}, {"accion": "RECHAZADO"}]
+    est_deg, rech_deg = diagnosticar_evolucion_modelo(hist_rej, 99.5, 95.0, 0.85)
+    assert est_deg == "DEGRADADA"
+    assert rech_deg == 2
+
+    # 2. Ventana deslizante y purga de días con cobertura corrupta (< 50 %)
+    ahora = datetime.now(timezone.utc)
+    ts_sano = (ahora - timedelta(days=5)).isoformat()
+    ts_corrupto = (ahora - timedelta(days=2)).isoformat()
+    ts_viejo = (ahora - timedelta(days=400)).isoformat()
+
+    df_sim = pd.DataFrame(
+        {
+            "timestamp_captura_utc": [
+                ts_sano,
+                ts_sano,
+                ts_corrupto,
+                ts_corrupto,
+                ts_viejo,
+            ],
+            "trafico_carga_entorno": [45.0, 50.0, None, None, 40.0],
+        }
+    )
+    ruta_sil = tmp_path / "capa_silver_test.parquet"
+    df_sim.to_parquet(ruta_sil, index=False)
+
+    filas_validas = aplicar_ventana_y_saneamiento_silver(
+        ventana_dias=365, ruta_silver=ruta_sil
+    )
+    assert filas_validas == 2
+
+    # 3. Historial MLOps acotado a máximo 104 registros
+    ruta_hist = tmp_path / "hist.json"
+    guardar_historial_mlops([{"id": i} for i in range(120)], ruta=ruta_hist)
+    assert len(pd.read_json(ruta_hist)) == 104

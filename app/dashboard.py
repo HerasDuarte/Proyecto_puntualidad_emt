@@ -108,17 +108,33 @@ def cargar_historial_gtfs() -> tuple[list[dict[str, Any]], str]:
     ds_id, token = obtener_config_hf(st.secrets)
     return fetch_historial_gtfs(ds_id, token)
 
-@st.cache_resource(show_spinner="Cargando modelo predictivo LightGBM...")
+def _resolver_archivo_champion() -> str:
+    puntero = ROOT_DIR / "models" / "modelo_activo.json"
+    if puntero.exists():
+        try:
+            import json
+
+            datos_p = json.loads(puntero.read_text(encoding="utf-8"))
+            arch = str(datos_p.get("archivo_joblib", "")).strip()
+            if arch and (ROOT_DIR / "models" / arch).exists():
+                return arch
+        except Exception:
+            pass
+    return "nivel_3_meteo_emt_exceso_espera_seg.joblib"
+
+@st.cache_resource(show_spinner="Cargando modelo predictivo vigente...")
 def obtener_modelo_ml(
-    nombre_archivo: str = "nivel_3_meteo_emt_exceso_espera_seg.joblib",
+    nombre_archivo: str | None = None,
 ) -> dict[str, Any] | None:
-    ruta = ROOT_DIR / "models" / nombre_archivo
+    archivo_final = nombre_archivo or _resolver_archivo_champion()
+    ruta = ROOT_DIR / "models" / archivo_final
     if not ruta.exists():
         return None
     try:
         return cargar_artefacto_modelo(ruta)
     except Exception:
         return None
+
 
 def configurar_layout_mapa(
     fig: go.Figure,
@@ -182,7 +198,7 @@ except Exception:
     historial_gtfs = []
 
 salud_fuentes = evaluar_salud_fuentes(datos_live, historial_gtfs)
-artefacto_ml = obtener_modelo_ml("nivel_3_meteo_emt_exceso_espera_seg.joblib")
+artefacto_ml = obtener_modelo_ml()
 
 with st.sidebar:
     st.markdown("### 🚌 EMT Madrid en Vivo")

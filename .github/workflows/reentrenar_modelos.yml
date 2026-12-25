@@ -1,0 +1,56 @@
+name: Reentrenamiento Continuo MLOps (Champion vs Challenger)
+
+on:
+  schedule:
+    # Todos los domingos a las 03:30 UTC (tras el volcado diario a Hugging Face)
+    - cron: "30 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repo-write-main
+  cancel-in-progress: false
+
+jobs:
+  reentrenar-mlops:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar dependencias de producción y ML
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Ejecutar ciclo de reentrenamiento con autorreparación
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_ID: ${{ secrets.HF_DATASET_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python -m scripts.reentrenar_ciclo_mlops
+
+      - name: Publicar artefactos promovidos en GitHub
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add models/
+          if git diff --staged --quiet; then
+            echo "Sin cambios nuevos en models/."
+          else
+            git commit -m "chore(mlops): actualizar modelos Champion y registro de entrenamiento"
+            git pull --rebase
+            git push
+          fi

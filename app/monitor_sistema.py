@@ -400,22 +400,62 @@ with tab_auditoria:
 # PESTAÑA 3: MODELOS ML EN PRODUCCIÓN (MLOPS)
 # ==============================================================================
 with tab_mlops:
-    st.subheader("Modelo Predictivo Activo en Producción y Benchmark Experimental")
+    st.subheader("Modelo Predictivo Activo en Producción (Champion MLOps)")
 
-    ruta_ganador = ROOT_DIR / "models" / "nivel_3_meteo_emt_exceso_espera_seg.joblib"
+    puntero_champ = ROOT_DIR / "models" / "modelo_activo.json"
+    archivo_champ = "nivel_3_meteo_emt_exceso_espera_seg.joblib"
+    estrategia_champ = "entrenamiento_inicial"
+    actualizado_champ = None
+
+    if puntero_champ.exists():
+        try:
+            import json
+
+            info_champ = json.loads(puntero_champ.read_text(encoding="utf-8"))
+            archivo_champ = str(info_champ.get("archivo_joblib", archivo_champ))
+            estrategia_champ = str(info_champ.get("estrategia", estrategia_champ))
+            actualizado_champ = info_champ.get("actualizado_utc")
+        except Exception:
+            pass
+
+    ruta_ganador = ROOT_DIR / "models" / archivo_champ
     if ruta_ganador.exists():
         try:
             art = cargar_artefacto_modelo(ruta_ganador)
             m_test = art.get("metricas_test") or {}
+            if actualizado_champ:
+                st.caption(
+                    f"Artefacto activo: `{archivo_champ}` · Estrategia: `{estrategia_champ}` · "
+                    f"Promovido: **{formatear_hora_madrid(actualizado_champ)}**"
+                )
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("Algoritmo ganador", str(art.get("algoritmo", "LightGBM")))
+            m1.metric("Algoritmo Champion", str(art.get("algoritmo", "LightGBM")))
             m2.metric("MAE en Test ciego", f"{m_test.get('mae', 0.0):.2f} s")
             m3.metric("R² en Test ciego", f"{m_test.get('r2', 0.0):.4f}")
-            m4.metric("Acierto banda ±2 min", f"{m_test.get('pct_dentro_2min', 0.0):.2f} %")
+            m4.metric(
+                "Acierto banda ±2 min",
+                f"{m_test.get('pct_dentro_2min', 0.0):.2f} %",
+            )
         except Exception as exc_m:
             st.error(f"Error al inspeccionar artefacto ganador: {exc_m}")
     else:
-        st.warning("No se encontró `models/nivel_3_meteo_emt_exceso_espera_seg.joblib`.")
+        st.warning(f"No se encontró `{ruta_ganador}`.")
+
+    ruta_hist_mlops = ROOT_DIR / "models" / "historial_entrenamientos.json"
+    if ruta_hist_mlops.exists():
+        try:
+            import json
+
+            hist_ml = json.loads(ruta_hist_mlops.read_text(encoding="utf-8"))
+            if hist_ml:
+                st.divider()
+                st.markdown("#### 📈 Evolución de Ciclos de Reentrenamiento (Aprendizaje Continuo)")
+                df_hist_ml = pd.DataFrame(hist_ml)
+                st.dataframe(
+                    df_hist_ml.iloc[::-1], width="stretch", hide_index=True
+                )
+        except Exception:
+            pass
 
     st.divider()
     ruta_metricas = ROOT_DIR / "models" / "metricas_comparativas.parquet"
