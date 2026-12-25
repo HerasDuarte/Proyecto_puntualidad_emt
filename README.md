@@ -107,7 +107,7 @@ Acceso privado protegido mediante autenticación *Fail-Closed* (`ADMIN_PASSWORD`
 
 - **🗂️ Auditoría GTFS e Insights de Red:** Control de versiones oficiales GTFS con histórico de *snapshots* y cuarentenas, semáforo de líneas tensionadas del día, ranking histórico de reincidencia y Top 15 tramos con mayor carga vial.
 
-- **🧠 Modelos ML en Producción (MLOps):** Métricas del modelo ganador activo (`LightGBM`) y tabla comparativa de los 3 niveles y 4 algoritmos (`models/metricas_comparativas.parquet`).
+- **🧠 Modelos ML en Producción (MLOps) y Ground Truth Loop:** Inspección del modelo *Champion* activo (`models/modelo_activo.json`), historial de evolución semanal, linaje completo (`gtfs_version_tag`, rango Silver y *commit SHA*) y auditoría real en vivo (`MAE` EMT Oficial vs. `MAE` Modelo IA) alimentada automáticamente por el recolector de fondo en la ventana final de llegada (`-3 min`) de cada parada consultada.
 
 ---
 
