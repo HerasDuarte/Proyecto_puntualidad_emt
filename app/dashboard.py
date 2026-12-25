@@ -554,6 +554,33 @@ with tab_viajero:
                         else:
                             diag = "🟢 En hora según modelo IA"
 
+                        puntos_ocup = 0
+                        motivos_ocup: list[str] = []
+                        if hw_s > 0 and ((emt_min * 60.0) / hw_s) >= 1.35:
+                            puntos_ocup += 2
+                            motivos_ocup.append("intervalo acumulado")
+                        if jornada_act == "LABORABLE" and (
+                            7.5 <= float(hora_hoy) <= 9.5
+                            or 13.5 <= float(hora_hoy) <= 15.5
+                            or 18.0 <= float(hora_hoy) <= 20.5
+                        ):
+                            puntos_ocup += 1
+                            motivos_ocup.append("hora punta")
+                        if lluvia_act is not None and float(lluvia_act) > 0.0:
+                            puntos_ocup += 1
+                            motivos_ocup.append("lluvia")
+                        if dist_km0 <= 4500.0:
+                            puntos_ocup += 1
+
+                        if puntos_ocup >= 3:
+                            ocup_txt = "🔴 Alta"
+                        elif puntos_ocup >= 2:
+                            ocup_txt = "🟡 Media"
+                        else:
+                            ocup_txt = "🟢 Baja"
+                        if motivos_ocup:
+                            ocup_txt += f" ({', '.join(motivos_ocup)})"
+
                         filas_tabla.append(
                             {
                                 "Línea": l_cod,
@@ -564,6 +591,7 @@ with tab_viajero:
                                 "Diferencia (min)": diff_min,
                                 "Diagnóstico IA": diag,
                                 "Factores IA": factores_ia,
+                                "Ocupación estimada": ocup_txt,
                             }
                         )
 
@@ -632,7 +660,9 @@ with tab_viajero:
                             if rc["Diferencia (min)"] < 0.7:
                                 st.caption("✨ *Motivo:* Circulación fluida y frecuencia habitual")
                             elif str(rc.get("Factores IA", "")).strip():
-                                st.caption(f"🔍 *Motivo del retraso:* {rc['Factores IA']}")
+                                 st.caption(f"🔍 *Motivo del retraso:* {rc['Factores IA']}")
+                            if str(rc.get("Ocupación estimada", "")).strip():
+                                 st.caption(f"👥 *Ocupación orientativa:* {rc['Ocupación estimada']}")
 
         st.divider()
 
