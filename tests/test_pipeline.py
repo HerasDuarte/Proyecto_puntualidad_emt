@@ -1757,3 +1757,66 @@ def test_xai_local_y_evaluacion_online(monkeypatch):
     ev = fetch_evaluacion_online()
     assert ev["total_validadas"] == 4
     assert ev["mae_ia_vivo_seg"] == 88.5
+
+
+def test_sonda_evaluacion_live_mock(monkeypatch):
+    from scripts.sonda_evaluacion_live import ejecutar_sonda_evaluacion
+
+    monkeypatch.setenv("SYNC_SECRET_TOKEN", "token_prueba_sonda")
+
+    df_p = pd.DataFrame(
+        {
+            "stop_id": ["1093"],
+            "stop_name": ["Cibeles"],
+            "stop_lat": [40.419],
+            "stop_lon": [-3.693],
+            "lineas": ["N11"],
+        }
+    )
+    df_r = pd.DataFrame({"line": ["N11"], "stop_id": ["1093"]})
+    monkeypatch.setattr(
+        "scripts.sonda_evaluacion_live.fetch_catalogo_gtfs",
+        lambda *a, **k: {
+            "paradas": df_p,
+            "recorridos_paradas": df_r,
+            "frecuencias_oficiales": pd.DataFrame(),
+        },
+    )
+    monkeypatch.setattr(
+        "scripts.sonda_evaluacion_live.fetch_datos_en_vivo",
+        lambda: {"meteo_actual": {"temperatura_c": 10.0}},
+    )
+    monkeypatch.setattr(
+        "scripts.sonda_evaluacion_live.fetch_trafico_en_vivo",
+        lambda: (pd.DataFrame(), None),
+    )
+
+    class _MockParadaResp:
+        ok = True
+
+        def json(self):
+            return {
+                "cupo_web_agotado": False,
+                "llegadas": [
+                    {
+                        "line": "N11",
+                        "destination": "MADRID SUR",
+                        "estimate_arrive_sec": 420,
+                        "distance_bus_m": 1200,
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(
+        "scripts.sonda_evaluacion_live.requests.get",
+        lambda *a, **k: _MockParadaResp(),
+    )
+    monkeypatch.setattr(
+        "scripts.sonda_evaluacion_live.registrar_prediccion_online",
+        lambda **kwargs: kwargs.get("origen") == "SONDA_24H",
+    )
+
+    res = ejecutar_sonda_evaluacion()
+    assert res["ok"] is True
+    assert res["stop_id"] == "1093"
+    assert res["line"] == "N11"

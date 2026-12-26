@@ -25,6 +25,7 @@ const URL_OPEN_METEO = [
 
 const LIMITE_DIARIO_EMT = 4800;
 const LIMITE_WEB_EMT = 150;
+const LIMITE_SONDA_EVAL = 120;
 const TAMANO_LOTE_EMT = 9;
 
 async function comprimirGzipBase64(texto: string): Promise<string> {
@@ -959,14 +960,29 @@ export default {
       const ahora = new Date();
       const hoyUtc = ahora.toISOString().slice(0, 10);
       const ahoraIso = ahora.toISOString();
+      const tokenHdr = (request.headers.get("X-Sync-Token") || "").trim();
+      const esSonda = Boolean(env.SYNC_SECRET_TOKEN && tokenHdr === env.SYNC_SECRET_TOKEN);
+      const tablaCuota = esSonda ? "estado_cuota_sonda" : "estado_cuota_web";
+      const limiteAplicable = esSonda ? LIMITE_SONDA_EVAL : LIMITE_WEB_EMT;
+
+      if (esSonda) {
+        await env.DB.prepare(
+          `CREATE TABLE IF NOT EXISTS estado_cuota_sonda (
+            id INTEGER PRIMARY KEY,
+            fecha_cuota_utc TEXT NOT NULL,
+            peticiones_realizadas INTEGER NOT NULL DEFAULT 0,
+            ultima_actualizacion_utc TEXT NOT NULL
+          )`
+        ).run();
+      }
 
       let webEstado: any = await env.DB.prepare(
-        "SELECT fecha_cuota_utc, peticiones_realizadas FROM estado_cuota_web WHERE id = 1"
+        `SELECT fecha_cuota_utc, peticiones_realizadas FROM ${tablaCuota} WHERE id = 1`
       ).first();
 
       if (!webEstado || webEstado.fecha_cuota_utc !== hoyUtc) {
         await env.DB.prepare(
-          `INSERT INTO estado_cuota_web (id, fecha_cuota_utc, peticiones_realizadas, ultima_actualizacion_utc)
+          `INSERT INTO ${tablaCuota} (id, fecha_cuota_utc, peticiones_realizadas, ultima_actualizacion_utc)
            VALUES (1, ?, 0, ?)
            ON CONFLICT(id) DO UPDATE SET
              fecha_cuota_utc = excluded.fecha_cuota_utc,
@@ -979,7 +995,7 @@ export default {
       }
 
       const hechasHoy = Number(webEstado.peticiones_realizadas || 0);
-      if (hechasHoy >= LIMITE_WEB_EMT) {
+      if (hechasHoy >= limiteAplicable) {
         const ultimasD1: any = await env.DB.prepare(
           `SELECT timestamp_captura_utc, line, destination, bus_id,
                   estimate_arrive_sec, distance_bus_m, is_head
@@ -1070,7 +1086,7 @@ export default {
 
       const nuevasWeb = hechasHoy + 1;
       await env.DB.prepare(
-        `UPDATE estado_cuota_web
+        `UPDATE ${tablaCuota}
          SET peticiones_realizadas = ?, ultima_actualizacion_utc = ?
          WHERE id = 1`
       )
@@ -1211,6 +1227,14 @@ export default {
         const predEmt = Number(body.pred_emt_seg ?? 0);
         const predIa = Number(body.pred_ia_seg ?? 0);
         const modeloVer = String(body.modelo_version || "LightGBM").trim();
+        const origenPred = String(body.origen || "HUMANO").trim().toUpperCase();
+        try {
+          await env.DB.prepare(
+            "ALTER TABLE predicciones_online ADD COLUMN origen TEXT DEFAULT 'HUMANO'"
+          ).run();
+        } catch {
+          // La columna origen ya existe
+        }
 
         if (!stopId || !line || predEmt <= 0 || predIa <= 0) {
           return Response.json({ ok: false, error: "Datos incompletos" }, { status: 400 });
@@ -1248,10 +1272,10 @@ export default {
         if (predEmt >= 120) {
           await env.DB.prepare(
             `INSERT INTO predicciones_online
-             (timestamp_consulta_utc, stop_id, line, destination, distance_bus_m, pred_emt_seg, pred_ia_seg, modelo_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+             (timestamp_consulta_utc, stop_id, line, destination, distance_bus_m, pred_emt_seg, pred_ia_seg, modelo_version, origen)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
-            .bind(ahoraIso, stopId, line, destination, distM, predEmt, predIa, modeloVer)
+            .bind(ahoraIso, stopId, line, destination, distM, predEmt, predIa, modeloVer, origenPred)
             .run();
 
           // Mantener acotada la tabla a las últimas 5.000 predicciones
@@ -1280,6 +1304,7 @@ export default {
 
         const ultimas: any = await env.DB.prepare(
           `SELECT timestamp_consulta_utc, stop_id, line, destination,
+                  COALESCE(origen, 'HUMANO') as origen,
                   ROUND(pred_emt_seg / 60.0, 1) as pred_emt_min,
                   ROUND(pred_ia_seg / 60.0, 1) as pred_ia_min,
                   ROUND(tiempo_real_seg / 60.0, 1) as real_min,
@@ -1287,7 +1312,7 @@ export default {
                   ROUND(error_ia_seg / 60.0, 1) as error_ia_min
            FROM predicciones_online
            WHERE llegada_real_utc IS NOT NULL
-           ORDER BY id DESC LIMIT 200`
+           ORDER BY id DESC LIMIT 500`
         ).all();
 
         return Response.json({

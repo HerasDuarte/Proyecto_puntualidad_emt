@@ -28,7 +28,8 @@ Proyecto_puntualidad_emt/
 │       ├── sincronizar_nube_hf.yml      # Archivado diario Cloudflare D1 -> Hugging Face
 │       ├── auditar_gtfs.yml             # Auditoría diaria independiente del catálogo GTFS y Worker
 │       ├── vigilar_salud.yml            # Vigilancia proactiva cada 3h de disponibilidad de APIs
-│       └── reentrenar_modelos.yml       # Ciclo semanal autónomo de reentrenamiento MLOps
+│       ├── reentrenar_modelos.yml       # Ciclo semanal autónomo de reentrenamiento MLOps
+│       └── sonda_evaluacion.yml         # Sonda sintética 24/7 cada 15 min para Ground Truth Loop
 ├── app/
 │   ├── dashboard.py                     # Cuadro de mando ciudadano en producción (2 pestañas en vivo)
 │   └── monitor_sistema.py               # Panel técnico de observabilidad 24/7, auditoría y MLOps (Fail-Closed)
@@ -69,7 +70,7 @@ Proyecto_puntualidad_emt/
 ├── scripts/
 │   ├── pipeline_limpieza.py             # Ejecuta la limpieza completa de las 8 tablas GTFS
 │   ├── construir_maestro_gtfs.py        # Genera la Tabla Analítica Maestra en Parquet
-|   ├── construir_capa_silver.py         # Ensambla la Capa Silver unificada (GTFS + Tráfico + Meteo)
+│   ├── construir_capa_silver.py         # Ensambla la Capa Silver unificada (GTFS + Tráfico + Meteo)
 │   ├── entrenar_modelos.py              # Entrena y compara Modelos 1, 2 y 3 guardando artefactos en models/
 │   ├── capturar_trafico_madrid.py       # Descarga instantánea de sensores del Ayuntamiento
 │   ├── test_conexion_api.py             # Verifica credenciales y consulta en vivo MobilityLabs
@@ -77,13 +78,14 @@ Proyecto_puntualidad_emt/
 │   ├── ejecutar_ingesta_realtime.py     # Orquestador continuo multi-fuente en local
 │   ├── sincronizar_desde_cloudflare.py  # Sincronización D1 -> local, auditoría GTFS y cuarentenas
 │   ├── archivar_nube_a_hf.py            # Volcado transaccional D1 -> Hugging Face + snapshots GTFS
-|   ├── auditar_gtfs_nube.py             # Auditoría diaria independiente del GTFS oficial y regeneración de paradas.ts
+│   ├── auditar_gtfs_nube.py             # Auditoría diaria independiente del GTFS oficial y regeneración de paradas.ts
 │   ├── descargar_historico_hf.py        # Descarga incremental local desde Hugging Face a data/raw/realtime/
 │   ├── vigilar_salud_nube.py            # Vigilante de latido D1 con notificaciones de alerta a Telegram
 │   ├── reentrenar_ciclo_mlops.py        # Orquestador Champion vs Challenger con autorreparación
+│   ├── sonda_evaluacion_live.py         # Sonda sintética 24/7 con cupo aislado para auditoría en vivo
 │   └── empaquetar_backup_mensual.py     # Empaquetador mensual Parquet para backup en GitHub Releases
 ├── tests/
-│   └── test_pipeline.py                 # Suite de 42 pruebas unitarias y de integración (pytest)
+│   └── test_pipeline.py                 # Suite de 43 pruebas unitarias y de integración (pytest)
 ├── pyproject.toml                       # Empaquetado PEP 621 y configuración de pytest / ruff
 ├── requirements.txt                     # Dependencias de producción multiplataforma
 ├── requirements-dev.txt                 # Dependencias de testing, cartografía, notebooks y ML
@@ -192,7 +194,7 @@ python -m scripts.descargar_historico_hf
 pytest
 ```
 
-*(Lanza la suite completa de 42 pruebas unitarias y de integración definida en `tests/test_pipeline.py` aplicando la configuración estándar de `pyproject.toml`).*
+*(Lanza la suite completa de 43 pruebas unitarias y de integración definida en `tests/test_pipeline.py` aplicando la configuración estándar de `pyproject.toml`).*
 
 ---
 
@@ -204,7 +206,7 @@ pytest
   * **Tráfico Municipal (`*/5 * * * *` con conmutación adaptativa `5m / 15m`):** Sondeo ligero directo (`FETCH_5M`) cada 5 minutos del boletín en vivo del Ayuntamiento de Madrid comprimido en **GZIP**; ante bloqueos WAF `403` (Akamai), conmuta automáticamente a **Cloudflare Browser Rendering (`@cloudflare/puppeteer`, modo `BROWSER_15M`)** cada 15 minutos (`96` tomas/día) garantizando cobertura continua 24h dentro de la cuota gratuita diaria y retornando de forma autónoma al modo de 5 minutos en cuanto cesa el filtro.
   * **Meteorología Madrid (`*/15 * * * *`):** Observaciones instrumentales reales de la estación **AEMET OpenData (`3195` Madrid-Retiro)** con respaldo automático europeo mediante **MET Norway (`api.met.no`)** sobre Madrid centro.
 * **Sincronización transaccional (`scripts/sincronizar_desde_cloudflare.py`):** Descarga los registros acumulados desde D1, los anexa deduplicados en `data/raw/realtime/*.parquet` y purga únicamente los IDs ya verificados en disco.
-* **Estado actual — Sistema 100 % Autónomo en Producción (MLOps + XAI + Ground Truth Loop):** Captura continua 24/7 en Cloudflare Workers + D1, respaldo multi-nube sin tarjeta (Hugging Face + GitHub Releases), `42` pruebas automatizadas en verde (`pytest`), arquitectura dual en Streamlit con explicabilidad local SHAP (`pred_contrib=True`) en lenguaje ciudadano, auditoría de precisión real en vivo (*Ground Truth Loop*) y ciclo semanal desatendido de reentrenamiento con autorreparación *Champion vs. Challenger* y linaje completo (`models/modelo_activo.json`).
+* **Estado actual — Sistema 100 % Autónomo en Producción (MLOps + XAI + Ground Truth Loop):** Captura continua 24/7 en Cloudflare Workers + D1, respaldo multi-nube sin tarjeta (Hugging Face + GitHub Releases), `43` pruebas automatizadas en verde (`pytest`), arquitectura dual en Streamlit con explicabilidad local SHAP (`pred_contrib=True`) en lenguaje ciudadano, auditoría de precisión real en vivo (*Ground Truth Loop*) y ciclo semanal desatendido de reentrenamiento con autorreparación *Champion vs. Challenger* y linaje completo (`models/modelo_activo.json`).
 - **Archivado Autónomo Cloud-to-Cloud (`sincronizar_nube_hf.yml`):** Cada madrugada, un flujo programado en GitHub Actions ejecuta `scripts/archivar_nube_a_hf.py` para extraer de forma transaccional los registros acumulados en D1, optimizar enteros a `Int32` y anexarlos en **Apache Parquet comprimido con ZSTD (nivel 3)** en Hugging Face Datasets (`HerasDuarte/emt-madrid-realtime-data`). Solo tras confirmar la subida se purgan los registros archivados en D1.
 - **Auditoría Independiente del Catálogo GTFS (`auditar_gtfs.yml`):** Un segundo *workflow* diario ejecuta `scripts/auditar_gtfs_nube.py` para verificar los *hashes* SHA-256 de las 8 tablas operativas frente a `datos.emtmadrid.es`, registrar el estado explícito del último intento (`'ok'` / `'error'`) y, si detecta novedades, actualizar los catálogos de Streamlit, regenerar `cloudflare_worker/src/paradas.ts` y redesplegar el Worker mediante `wrangler`.
 - **Descarga Incremental Local:** El módulo `scripts/descargar_historico_hf.py` sincroniza localmente desde Hugging Face únicamente los archivos `.parquet` que aún no existen en `data/raw/realtime/`.

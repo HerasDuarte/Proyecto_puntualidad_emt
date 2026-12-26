@@ -480,6 +480,24 @@ with tab_mlops:
         import altair as alt
 
         df_val = pd.DataFrame(ult_val).copy()
+        if "origen" not in df_val.columns:
+            df_val["origen"] = "HUMANO"
+        df_val["origen"] = df_val["origen"].fillna("HUMANO").astype(str).str.upper()
+
+        filtro_origen = st.radio(
+            "Filtrar muestra evaluada por origen:",
+            [
+                "Todas las validaciones",
+                "Solo consultas humanas (HUMANO)",
+                "Solo sonda automática 24/7 (SONDA_24H)",
+            ],
+            horizontal=True,
+        )
+        if filtro_origen == "Solo consultas humanas (HUMANO)":
+            df_val = df_val[df_val["origen"] == "HUMANO"].copy()
+        elif filtro_origen == "Solo sonda automática 24/7 (SONDA_24H)":
+            df_val = df_val[df_val["origen"] == "SONDA_24H"].copy()
+
         for col_n in ("pred_emt_min", "pred_ia_min", "real_min", "error_emt_min", "error_ia_min"):
             df_val[col_n] = pd.to_numeric(df_val[col_n], errors="coerce")
         df_val = df_val.dropna(subset=["pred_emt_min", "pred_ia_min", "real_min"]).copy()

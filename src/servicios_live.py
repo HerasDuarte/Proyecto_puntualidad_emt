@@ -271,6 +271,7 @@ def registrar_prediccion_online(
     pred_emt_seg: float,
     pred_ia_seg: float,
     modelo_version: str = "LightGBM",
+    origen: str = "HUMANO",
 ) -> bool:
     """
     Envía de forma silenciosa y no bloqueante la predicción emitida en vivo
@@ -287,6 +288,7 @@ def registrar_prediccion_online(
                 "pred_emt_seg": float(pred_emt_seg),
                 "pred_ia_seg": float(pred_ia_seg),
                 "modelo_version": str(modelo_version).strip(),
+                "origen": str(origen).strip().upper(),
             },
             headers=HEADERS_HTTP_PROYECTO,
             timeout=3,
@@ -294,6 +296,7 @@ def registrar_prediccion_online(
         return bool(resp.ok)
     except Exception:
         return False
+
 
 def fetch_evaluacion_online() -> dict[str, Any]:
     """Consulta en Cloudflare D1 la precisión real medida en vivo (EMT vs. IA)."""

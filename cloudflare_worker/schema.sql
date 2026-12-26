@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS predicciones_online (
   pred_emt_seg REAL NOT NULL,
   pred_ia_seg REAL NOT NULL,
   modelo_version TEXT,
+  origen TEXT DEFAULT 'HUMANO',
   llegada_real_utc TEXT,
   tiempo_real_seg REAL,
   error_emt_seg REAL,
