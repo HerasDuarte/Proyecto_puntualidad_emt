@@ -541,30 +541,130 @@ with tab_mlops:
         ROJO_EMT = "#E30613"
         VERDE_EMT = "#00A859"
 
-        tab_g1, tab_g2 = st.tabs(
-            ["📊 Error Absoluto por Consulta (EMT vs. IA)", "📈 Trayectoria: Paso Real vs. Predicciones"]
+        tab_g1, tab_g2, tab_g3, tab_g4 = st.tabs(
+            [
+                "⚖️ Ventaja Neta por Consulta",
+                "📈 Trayectoria (Líneas Finas)",
+                "🎯 Dispersión Global (y = x)",
+                "📊 Tramos de Error Global",
+            ]
         )
 
+        # Vista por consulta acotada a las últimas 30 validaciones para mantener legibilidad
+        df_reciente = df_plot.tail(30).copy()
+
         with tab_g1:
-            df_err_long = df_plot.melt(
-                id_vars=["Consulta", "line", "stop_id", "real_min"],
-                value_vars=["error_emt_min", "error_ia_min"],
-                var_name="Sistema",
-                value_name="Error_min",
+            df_reciente["Ventaja_IA_min"] = (
+                df_reciente["error_emt_min"] - df_reciente["error_ia_min"]
+            ).round(2)
+            df_reciente["Resultado"] = df_reciente["Ventaja_IA_min"].apply(
+                lambda v: "IA mejora a EMT (+min ahorrados)"
+                if v > 0.05
+                else ("EMT más cercana (-min)" if v < -0.05 else "Empate técnico")
             )
-            df_err_long["Sistema"] = df_err_long["Sistema"].map(
+            barras_ventaja = (
+                alt.Chart(df_reciente)
+                .mark_bar(cornerRadius=3)
+                .encode(
+                    x=alt.X("Consulta:N", sort=None, title="Últimas 30 consultas validadas"),
+                    y=alt.Y(
+                        "Ventaja_IA_min:Q",
+                        title="Ventaja neta IA sobre EMT (minutos)",
+                    ),
+                    color=alt.Color(
+                        "Resultado:N",
+                        scale=alt.Scale(
+                            domain=[
+                                "IA mejora a EMT (+min ahorrados)",
+                                "Empate técnico",
+                                "EMT más cercana (-min)",
+                            ],
+                            range=[VERDE_EMT, "#64748b", ROJO_EMT],
+                        ),
+                        legend=alt.Legend(orient="top", title=None),
+                    ),
+                    tooltip=[
+                        "Consulta",
+                        alt.Tooltip("Ventaja_IA_min:Q", format="+.1f", title="Ventaja IA (min)"),
+                        alt.Tooltip("error_emt_min:Q", format=".1f", title="Error EMT (min)"),
+                        alt.Tooltip("error_ia_min:Q", format=".1f", title="Error IA (min)"),
+                    ],
+                )
+                .properties(height=450)
+            )
+            linea_cero = (
+                alt.Chart(pd.DataFrame({"y": [0]}))
+                .mark_rule(color="#94a3b8", strokeDash=[4, 4])
+                .encode(y="y:Q")
+            )
+            st.altair_chart(barras_ventaja + linea_cero, width="stretch")
+
+        with tab_g2:
+            df_traj_long = df_reciente.melt(
+                id_vars=["Consulta"],
+                value_vars=["real_min", "pred_emt_min", "pred_ia_min"],
+                var_name="Serie",
+                value_name="Minutos",
+            )
+            df_traj_long["Serie"] = df_traj_long["Serie"].map(
                 {
-                    "error_emt_min": "EMT Oficial",
-                    "error_ia_min": "Modelo IA (LightGBM)",
+                    "real_min": "Paso Real en Parada",
+                    "pred_emt_min": "Predicción EMT Oficial",
+                    "pred_ia_min": "Predicción Modelo IA",
                 }
             )
-            chart_err = (
-                alt.Chart(df_err_long)
-                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+            chart_traj = (
+                alt.Chart(df_traj_long)
+                .mark_line(point=alt.OverlayMarkDef(size=35), strokeWidth=1.5)
                 .encode(
-                    x=alt.X("Consulta:N", sort=None, title="Consulta validada (orden cronológico)"),
-                    xOffset="Sistema:N",
-                    y=alt.Y("Error_min:Q", title="Error absoluto (minutos)"),
+                    x=alt.X("Consulta:N", sort=None, title="Últimas 30 consultas validadas"),
+                    y=alt.Y("Minutos:Q", title="Tiempo de espera (minutos)"),
+                    color=alt.Color(
+                        "Serie:N",
+                        scale=alt.Scale(
+                            domain=[
+                                "Paso Real en Parada",
+                                "Predicción EMT Oficial",
+                                "Predicción Modelo IA",
+                            ],
+                            range=[VERDE_EMT, AZUL_EMT, ROJO_EMT],
+                        ),
+                        legend=alt.Legend(orient="top", title=None),
+                    ),
+                    tooltip=[
+                        "Consulta",
+                        "Serie",
+                        alt.Tooltip("Minutos:Q", format=".1f", title="Minutos"),
+                    ],
+                )
+                .properties(height=450)
+            )
+            st.altair_chart(chart_traj, width="stretch")
+
+        with tab_g3:
+            df_disp = df_plot.melt(
+                id_vars=["Consulta", "real_min"],
+                value_vars=["pred_emt_min", "pred_ia_min"],
+                var_name="Sistema",
+                value_name="Prediccion_min",
+            )
+            df_disp["Sistema"] = df_disp["Sistema"].map(
+                {
+                    "pred_emt_min": "EMT Oficial",
+                    "pred_ia_min": "Modelo IA (LightGBM)",
+                }
+            )
+            max_eje = float(
+                max(df_plot["real_min"].max(), df_plot["pred_emt_min"].max(), df_plot["pred_ia_min"].max())
+            ) + 2.0
+            df_diag = pd.DataFrame({"x": [0.0, max_eje], "y": [0.0, max_eje]})
+
+            puntos_disp = (
+                alt.Chart(df_disp)
+                .mark_circle(size=75, opacity=0.8)
+                .encode(
+                    x=alt.X("real_min:Q", title="Tiempo real medido en parada (minutos)", scale=alt.Scale(domain=[0, max_eje])),
+                    y=alt.Y("Prediccion_min:Q", title="Tiempo predicho (minutos)", scale=alt.Scale(domain=[0, max_eje])),
                     color=alt.Color(
                         "Sistema:N",
                         scale=alt.Scale(
@@ -576,13 +676,85 @@ with tab_mlops:
                     tooltip=[
                         "Consulta",
                         "Sistema",
-                        alt.Tooltip("Error_min:Q", format=".1f", title="Error (min)"),
-                        alt.Tooltip("real_min:Q", format=".1f", title="Espera real (min)"),
+                        alt.Tooltip("real_min:Q", format=".1f", title="Real (min)"),
+                        alt.Tooltip("Prediccion_min:Q", format=".1f", title="Predicho (min)"),
                     ],
                 )
                 .properties(height=450)
             )
-            st.altair_chart(chart_err, width="stretch")
+            diag_line = (
+                alt.Chart(df_diag)
+                .mark_line(color=VERDE_EMT, strokeDash=[6, 4], strokeWidth=2.0)
+                .encode(x="x:Q", y="y:Q")
+            )
+            st.altair_chart(diag_line + puntos_disp, width="stretch")
+            st.caption("La línea discontinua verde (`y = x`) marca el acierto exacto: cuanto más cerca esté un punto de la diagonal, menor es su error.")
+
+        with tab_g4:
+            def _clasificar_tramo(err: float) -> str:
+                if err <= 1.0:
+                    return "1. Alta precisión (≤ 1 min)"
+                if err <= 2.0:
+                    return "2. Banda operativa (1 – 2 min)"
+                if err <= 5.0:
+                    return "3. Desviación moderada (2 – 5 min)"
+                return "4. Desviación alta (> 5 min)"
+
+            tramos_orden = [
+                "1. Alta precisión (≤ 1 min)",
+                "2. Banda operativa (1 – 2 min)",
+                "3. Desviación moderada (2 – 5 min)",
+                "4. Desviación alta (> 5 min)",
+            ]
+            filas_tramos: list[dict[str, Any]] = []
+            n_tot_g = max(1, len(df_plot))
+            for t_nom in tramos_orden:
+                cnt_emt = int((df_plot["error_emt_min"].apply(_clasificar_tramo) == t_nom).sum())
+                cnt_ia = int((df_plot["error_ia_min"].apply(_clasificar_tramo) == t_nom).sum())
+                filas_tramos.append(
+                    {
+                        "Tramo": t_nom,
+                        "Sistema": "EMT Oficial",
+                        "Porcentaje": round((cnt_emt / n_tot_g) * 100.0, 1),
+                        "Consultas": cnt_emt,
+                    }
+                )
+                filas_tramos.append(
+                    {
+                        "Tramo": t_nom,
+                        "Sistema": "Modelo IA (LightGBM)",
+                        "Porcentaje": round((cnt_ia / n_tot_g) * 100.0, 1),
+                        "Consultas": cnt_ia,
+                    }
+                )
+
+            df_tramos = pd.DataFrame(filas_tramos)
+            chart_tramos = (
+                alt.Chart(df_tramos)
+                .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
+                .encode(
+                    y=alt.Y("Tramo:N", sort=tramos_orden, title=None),
+                    yOffset="Sistema:N",
+                    x=alt.X("Porcentaje:Q", title="% sobre el total de consultas validadas"),
+                    color=alt.Color(
+                        "Sistema:N",
+                        scale=alt.Scale(
+                            domain=["EMT Oficial", "Modelo IA (LightGBM)"],
+                            range=[AZUL_EMT, ROJO_EMT],
+                        ),
+                        legend=alt.Legend(orient="top", title=None),
+                    ),
+                    tooltip=[
+                        "Tramo",
+                        "Sistema",
+                        alt.Tooltip("Porcentaje:Q", format=".1f", title="% Consultas"),
+                        "Consultas",
+                    ],
+                )
+                .properties(height=360)
+            )
+            st.altair_chart(chart_tramos, width="stretch")
+
 
         with tab_g2:
             df_traj_long = df_plot.melt(
