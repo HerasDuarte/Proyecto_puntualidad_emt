@@ -1,8 +1,6 @@
 name: Sonda Sintetica 24/7 Evaluacion Live
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 jobs:

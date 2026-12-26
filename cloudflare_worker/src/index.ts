@@ -762,6 +762,27 @@ async function vigilarAlmacenamientoD1(env: Env, ahoraIso: string): Promise<void
   );
 }
 
+async function dispararSondaEvaluacionGitHub(env: Env): Promise<void> {
+  if (!env.GITHUB_PAT) return;
+  try {
+    const ghHost = ["api", "github", "com"].join(".");
+    const ghUrl = `https://${ghHost}/repos/HerasDuarte/Proyecto_puntualidad_emt/actions/workflows/sonda_evaluacion.yml/dispatches`;
+    await fetch(ghUrl, {
+      method: "POST",
+      signal: AbortSignal.timeout(8000),
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_PAT}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "EMT-Madrid-Worker-Sonda",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ref: "main" }),
+    });
+  } catch {
+    // Nunca interrumpir el cron principal si GitHub API tarda en responder
+  }
+}
+
 export default {
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     const ahora = new Date();
@@ -777,6 +798,7 @@ export default {
     if (event.cron === "*/15 * * * *") {
       tareas.push({ servicio: "meteo", promesa: capturarMeteorologia(env, ahoraIso) });
       await vigilarAlmacenamientoD1(env, ahoraIso);
+      await dispararSondaEvaluacionGitHub(env);
     }
 
     const resultados = await Promise.allSettled(tareas.map((t) => t.promesa));
