@@ -537,6 +537,10 @@ with tab_mlops:
             for i, r in df_plot.iterrows()
         ]
 
+        AZUL_EMT = "#1D70B8"
+        ROJO_EMT = "#E30613"
+        VERDE_EMT = "#00A859"
+
         tab_g1, tab_g2 = st.tabs(
             ["📊 Error Absoluto por Consulta (EMT vs. IA)", "📈 Trayectoria: Paso Real vs. Predicciones"]
         )
@@ -565,13 +569,18 @@ with tab_mlops:
                         "Sistema:N",
                         scale=alt.Scale(
                             domain=["EMT Oficial", "Modelo IA (LightGBM)"],
-                            range=["#94a3b8", "#0284c7"],
+                            range=[AZUL_EMT, ROJO_EMT],
                         ),
                         legend=alt.Legend(orient="top", title=None),
                     ),
-                    tooltip=["Consulta", "Sistema", alt.Tooltip("Error_min:Q", format=".1f", title="Error (min)"), alt.Tooltip("real_min:Q", format=".1f", title="Espera real (min)")],
+                    tooltip=[
+                        "Consulta",
+                        "Sistema",
+                        alt.Tooltip("Error_min:Q", format=".1f", title="Error (min)"),
+                        alt.Tooltip("real_min:Q", format=".1f", title="Espera real (min)"),
+                    ],
                 )
-                .properties(height=300)
+                .properties(height=450)
             )
             st.altair_chart(chart_err, width="stretch")
 
@@ -591,21 +600,29 @@ with tab_mlops:
             )
             chart_traj = (
                 alt.Chart(df_traj_long)
-                .mark_line(point=True, strokeWidth=2.2)
+                .mark_line(point=alt.OverlayMarkDef(size=65), strokeWidth=2.5)
                 .encode(
                     x=alt.X("Consulta:N", sort=None, title="Consulta validada (orden cronológico)"),
                     y=alt.Y("Minutos:Q", title="Tiempo de espera (minutos)"),
                     color=alt.Color(
                         "Serie:N",
                         scale=alt.Scale(
-                            domain=["Paso Real en Parada", "Predicción EMT Oficial", "Predicción Modelo IA"],
-                            range=["#16a34a", "#94a3b8", "#0284c7"],
+                            domain=[
+                                "Paso Real en Parada",
+                                "Predicción EMT Oficial",
+                                "Predicción Modelo IA",
+                            ],
+                            range=[VERDE_EMT, AZUL_EMT, ROJO_EMT],
                         ),
                         legend=alt.Legend(orient="top", title=None),
                     ),
-                    tooltip=["Consulta", "Serie", alt.Tooltip("Minutos:Q", format=".1f", title="Minutos")],
+                    tooltip=[
+                        "Consulta",
+                        "Serie",
+                        alt.Tooltip("Minutos:Q", format=".1f", title="Minutos"),
+                    ],
                 )
-                .properties(height=300)
+                .properties(height=450)
             )
             st.altair_chart(chart_traj, width="stretch")
 
