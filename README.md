@@ -29,7 +29,7 @@ Proyecto_puntualidad_emt/
 │       ├── auditar_gtfs.yml             # Auditoría diaria independiente del catálogo GTFS y Worker
 │       ├── vigilar_salud.yml            # Vigilancia proactiva cada 3h de disponibilidad de APIs
 │       ├── reentrenar_modelos.yml       # Ciclo semanal autónomo de reentrenamiento MLOps
-│       └── sonda_evaluacion.yml         # Sonda sintética 24/7 cada 15 min para Ground Truth Loop
+│       └── sonda_evaluacion.yml         # Sonda sintética 24/7 disparada cada 15 min por Cloudflare Worker
 ├── app/
 │   ├── dashboard.py                     # Cuadro de mando ciudadano en producción (2 pestañas en vivo)
 │   └── monitor_sistema.py               # Panel técnico de observabilidad 24/7, auditoría y MLOps (Fail-Closed)
