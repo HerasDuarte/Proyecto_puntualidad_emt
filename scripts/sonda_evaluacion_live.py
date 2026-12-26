@@ -138,7 +138,7 @@ def ejecutar_sonda_evaluacion(max_intentos_parada: int = 8) -> dict[str, Any]:
         llegadas = [
             x
             for x in (payload.get("llegadas") or [])
-            if 120 <= float(x.get("estimate_arrive_sec", 0)) <= 3000
+            if 120 <= float(x.get("estimate_arrive_sec", 0)) <= 2100
         ]
         if not llegadas:
             continue

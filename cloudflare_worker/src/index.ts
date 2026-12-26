@@ -462,6 +462,10 @@ async function capturarLoteEMT(env: Env, ahora: Date): Promise<string> {
     for (const p of pendSnap?.results || []) {
       const t0Ms = Date.parse(String(p.timestamp_consulta_utc));
       const transcurridoSeg = (ahoraMs - t0Ms) / 1000.0;
+      const limiteCaducidadSeg = Math.max(
+        3600,
+        Math.max(Number(p.pred_emt_seg), Number(p.pred_ia_seg)) + 900
+      );
       if (transcurridoSeg > 2400) {
         await env.DB.prepare("DELETE FROM predicciones_online WHERE id = ?").bind(p.id).run();
         continue;
