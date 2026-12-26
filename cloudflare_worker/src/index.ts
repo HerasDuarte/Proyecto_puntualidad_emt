@@ -1287,7 +1287,7 @@ export default {
                   ROUND(error_ia_seg / 60.0, 1) as error_ia_min
            FROM predicciones_online
            WHERE llegada_real_utc IS NOT NULL
-           ORDER BY id DESC LIMIT 20`
+           ORDER BY id DESC LIMIT 200`
         ).all();
 
         return Response.json({

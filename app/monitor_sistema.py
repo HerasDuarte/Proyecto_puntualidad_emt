@@ -469,35 +469,154 @@ with tab_mlops:
         except Exception:
             pass
 
-    st.divider()
+        st.divider()
     st.markdown("#### 🎯 Evaluación Real en Vivo (Ground Truth Loop — EMT vs. IA)")
     eval_live = fetch_evaluacion_online()
     tot_reg = int(eval_live.get("total_registradas", 0))
     tot_val = int(eval_live.get("total_validadas", 0))
-    mae_emt_v = eval_live.get("mae_emt_vivo_seg")
-    mae_ia_v = eval_live.get("mae_ia_vivo_seg")
-
-    e1, e2, e3, e4 = st.columns(4)
-    e1.metric("Predicciones registradas", f"{tot_reg:,}".replace(",", "."))
-    e2.metric("Validadas en parada", f"{tot_val:,}".replace(",", "."))
-    e3.metric(
-        "MAE EMT Oficial en vivo",
-        f"{mae_emt_v:.1f} s" if mae_emt_v is not None else "Pendiente muestra",
-    )
-    e4.metric(
-        "MAE Modelo IA en vivo",
-        f"{mae_ia_v:.1f} s" if mae_ia_v is not None else "Pendiente muestra",
-        delta=(
-            f"{mae_ia_v - mae_emt_v:+.1f} s vs EMT"
-            if (mae_ia_v is not None and mae_emt_v is not None)
-            else None
-        ),
-        delta_color="inverse",
-    )
     ult_val = eval_live.get("ultimas_validadas") or []
+
     if ult_val:
-        st.dataframe(pd.DataFrame(ult_val), width="stretch", hide_index=True)
+        import altair as alt
+
+        df_val = pd.DataFrame(ult_val).copy()
+        for col_n in ("pred_emt_min", "pred_ia_min", "real_min", "error_emt_min", "error_ia_min"):
+            df_val[col_n] = pd.to_numeric(df_val[col_n], errors="coerce")
+        df_val = df_val.dropna(subset=["pred_emt_min", "pred_ia_min", "real_min"]).copy()
+
+        # Estadísticas robustas frente a outliers
+        med_emt = float(df_val["error_emt_min"].median())
+        med_ia = float(df_val["error_ia_min"].median())
+        n_muestra = len(df_val)
+        ia_gana = int((df_val["error_ia_min"] < df_val["error_emt_min"] - 0.05).sum())
+        empates = int(((df_val["error_ia_min"] - df_val["error_emt_min"]).abs() <= 0.05).sum())
+        win_rate_pct = (ia_gana / max(1, n_muestra)) * 100.0
+
+        banda_2m_emt = float((df_val["error_emt_min"] <= 2.0).mean() * 100.0)
+        banda_2m_ia = float((df_val["error_ia_min"] <= 2.0).mean() * 100.0)
+        sesgo_emt = float((df_val["real_min"] - df_val["pred_emt_min"]).median())
+        sesgo_ia = float((df_val["real_min"] - df_val["pred_ia_min"]).median())
+
+        e1, e2, e3, e4 = st.columns(4)
+        e1.metric(
+            "Muestra validada en vivo",
+            f"{tot_val} / {tot_reg}",
+            help="Consultas ciudadanas cruzadas con el paso real del autobús en parada.",
+        )
+        e2.metric(
+            "Error Mediano (MedAE)",
+            f"IA: {med_ia:.1f} min",
+            delta=f"{med_ia - med_emt:+.1f} min vs EMT ({med_emt:.1f} min)",
+            delta_color="inverse",
+            help="La mediana evita que valores atípicos puntuales distorsionen la comparación.",
+        )
+        e3.metric(
+            "Tasa de acierto relativo IA",
+            f"{win_rate_pct:.1f} %",
+            delta=f"{ia_gana} victorias · {empates} empates de {n_muestra}",
+            delta_color="normal",
+        )
+        e4.metric(
+            "Precisión banda ±2 min",
+            f"IA: {banda_2m_ia:.1f} %",
+            delta=f"{banda_2m_ia - banda_2m_emt:+.1f} pts vs EMT ({banda_2m_emt:.1f} %)",
+            delta_color="normal",
+        )
+
+        st.caption(
+            f"📐 **Diagnóstico honesto de sesgo (mediana `Real - Predicción`):** "
+            f"EMT Oficial presenta un sesgo de **`{sesgo_emt:+.1f} min`** "
+            f"({'subestima la espera real' if sesgo_emt > 0.2 else 'sobrestima la espera' if sesgo_emt < -0.2 else 'centrada'}), "
+            f"mientras que el Modelo IA sitúa su sesgo en **`{sesgo_ia:+.1f} min`**."
+        )
+
+        # Preparar orden cronológico para gráfico comparativo limpio
+        df_plot = df_val.iloc[::-1].reset_index(drop=True).copy()
+        df_plot["Consulta"] = [
+            f"#{i + 1} · L{r['line']} (P.{r['stop_id']})"
+            for i, r in df_plot.iterrows()
+        ]
+
+        tab_g1, tab_g2 = st.tabs(
+            ["📊 Error Absoluto por Consulta (EMT vs. IA)", "📈 Trayectoria: Paso Real vs. Predicciones"]
+        )
+
+        with tab_g1:
+            df_err_long = df_plot.melt(
+                id_vars=["Consulta", "line", "stop_id", "real_min"],
+                value_vars=["error_emt_min", "error_ia_min"],
+                var_name="Sistema",
+                value_name="Error_min",
+            )
+            df_err_long["Sistema"] = df_err_long["Sistema"].map(
+                {
+                    "error_emt_min": "EMT Oficial",
+                    "error_ia_min": "Modelo IA (LightGBM)",
+                }
+            )
+            chart_err = (
+                alt.Chart(df_err_long)
+                .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
+                .encode(
+                    x=alt.X("Consulta:N", sort=None, title="Consulta validada (orden cronológico)"),
+                    xOffset="Sistema:N",
+                    y=alt.Y("Error_min:Q", title="Error absoluto (minutos)"),
+                    color=alt.Color(
+                        "Sistema:N",
+                        scale=alt.Scale(
+                            domain=["EMT Oficial", "Modelo IA (LightGBM)"],
+                            range=["#94a3b8", "#0284c7"],
+                        ),
+                        legend=alt.Legend(orient="top", title=None),
+                    ),
+                    tooltip=["Consulta", "Sistema", alt.Tooltip("Error_min:Q", format=".1f", title="Error (min)"), alt.Tooltip("real_min:Q", format=".1f", title="Espera real (min)")],
+                )
+                .properties(height=300)
+            )
+            st.altair_chart(chart_err, width="stretch")
+
+        with tab_g2:
+            df_traj_long = df_plot.melt(
+                id_vars=["Consulta"],
+                value_vars=["real_min", "pred_emt_min", "pred_ia_min"],
+                var_name="Serie",
+                value_name="Minutos",
+            )
+            df_traj_long["Serie"] = df_traj_long["Serie"].map(
+                {
+                    "real_min": "Paso Real en Parada",
+                    "pred_emt_min": "Predicción EMT Oficial",
+                    "pred_ia_min": "Predicción Modelo IA",
+                }
+            )
+            chart_traj = (
+                alt.Chart(df_traj_long)
+                .mark_line(point=True, strokeWidth=2.2)
+                .encode(
+                    x=alt.X("Consulta:N", sort=None, title="Consulta validada (orden cronológico)"),
+                    y=alt.Y("Minutos:Q", title="Tiempo de espera (minutos)"),
+                    color=alt.Color(
+                        "Serie:N",
+                        scale=alt.Scale(
+                            domain=["Paso Real en Parada", "Predicción EMT Oficial", "Predicción Modelo IA"],
+                            range=["#16a34a", "#94a3b8", "#0284c7"],
+                        ),
+                        legend=alt.Legend(orient="top", title=None),
+                    ),
+                    tooltip=["Consulta", "Serie", alt.Tooltip("Minutos:Q", format=".1f", title="Minutos")],
+                )
+                .properties(height=300)
+            )
+            st.altair_chart(chart_traj, width="stretch")
+
+        with st.expander("📋 Ver detalle tabular de las últimas llegadas validadas", expanded=False):
+            st.dataframe(df_val, width="stretch", hide_index=True)
     else:
+        e1, e2, e3, e4 = st.columns(4)
+        e1.metric("Predicciones registradas", f"{tot_reg:,}".replace(",", "."))
+        e2.metric("Validadas en parada", f"{tot_val:,}".replace(",", "."))
+        e3.metric("Error Mediano EMT", "Pendiente muestra")
+        e4.metric("Error Mediano Modelo IA", "Pendiente muestra")
         st.caption(
             "Las consultas de la App Ciudadana se cruzan automáticamente cuando el autobús alcanza la parada para auditar el error real en calle."
         )
