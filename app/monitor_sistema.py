@@ -421,10 +421,12 @@ with tab_mlops:
         except Exception:
             pass
 
+    algoritmo_activo = "LightGBM"
     ruta_ganador = ROOT_DIR / "models" / archivo_champ
     if ruta_ganador.exists():
         try:
             art = cargar_artefacto_modelo(ruta_ganador)
+            algoritmo_activo = str(art.get("algoritmo", "LightGBM")).replace("_", " ")
             m_test = art.get("metricas_test") or {}
             if actualizado_champ:
                 st.caption(
@@ -700,6 +702,7 @@ with tab_mlops:
             )
             st.altair_chart(chart_traj, width="stretch")
         with tab_g3:
+            etiqueta_ia = f"Modelo IA ({algoritmo_activo})"
             df_disp = df_plot.melt(
                 id_vars=["Consulta", "real_min"],
                 value_vars=["pred_emt_min", "pred_ia_min"],
@@ -709,7 +712,7 @@ with tab_mlops:
             df_disp["Serie"] = df_disp["Serie"].map(
                 {
                     "pred_emt_min": "EMT Oficial",
-                    "pred_ia_min": "Modelo IA (LightGBM)",
+                    "pred_ia_min": etiqueta_ia,
                 }
             )
             max_eje = max(
@@ -731,7 +734,7 @@ with tab_mlops:
                 }
             )
             escala_color_disp = alt.Scale(
-                domain=["EMT Oficial", "Modelo IA (LightGBM)", "Acierto perfecto (y = x)"],
+                domain=["EMT Oficial", etiqueta_ia, "Acierto perfecto (y = x)"],
                 range=[AZUL_EMT, ROJO_EMT, VERDE_EMT],
             )
             puntos_disp = (
@@ -804,7 +807,7 @@ with tab_mlops:
                 filas_tramos.append(
                     {
                         "Tramo": t_nom,
-                        "Sistema": "Modelo IA (LightGBM)",
+                        "Sistema": etiqueta_ia,
                         "Porcentaje": round((cnt_ia / n_tot_g) * 100.0, 1),
                         "Consultas": cnt_ia,
                     }
@@ -831,7 +834,7 @@ with tab_mlops:
                     color=alt.Color(
                         "Sistema:N",
                         scale=alt.Scale(
-                            domain=["EMT Oficial", "Modelo IA (LightGBM)"],
+                            domain=["EMT Oficial", etiqueta_ia],
                             range=[AZUL_EMT, ROJO_EMT],
                         ),
                         legend=alt.Legend(orient="top", title=None, labelLimit=220),
