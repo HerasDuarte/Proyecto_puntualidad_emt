@@ -797,7 +797,11 @@ def acoplar_trafico_idw_temporal(
     df_paradas = (
         df_maestro.select(["stop_id", "stop_lat", "stop_lon"])
         .unique(subset=["stop_id"])
-        .filter(pl.col("stop_lat").is_not_null() & pl.col("stop_lon").is_not_null())
+        .filter(
+            pl.col("stop_id").is_in(df_emt["stop_id"].unique().implode())
+            & pl.col("stop_lat").is_not_null()
+            & pl.col("stop_lon").is_not_null()
+        )
         .to_pandas()
     )
     df_sensores = (
