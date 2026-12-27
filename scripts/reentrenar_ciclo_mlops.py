@@ -339,6 +339,27 @@ def ejecutar_ciclo_mlops() -> dict[str, Any]:
         shutil.copy2(f_job, backup_dir / f_job.name)
 
     n_desc = descargar_ventana_hf(VENTANA_DIAS_ENTRENAMIENTO)
+    ruta_maestro = ROOT_DIR / "data" / "processed" / "maestro_gtfs.parquet"
+    if not ruta_maestro.exists():
+        import zipfile
+
+        zips_gtfs = sorted((ROOT_DIR / "data" / "raw" / "versiones_gtfs").glob("gtfs_*.zip"))
+        if zips_gtfs:
+            dir_gtfs_raw = ROOT_DIR / "data" / "raw" / "gtfs"
+            dir_gtfs_raw.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(zips_gtfs[-1], "r") as zf:
+                zf.extractall(dir_gtfs_raw)
+        subprocess.run(
+            [sys.executable, "-m", "scripts.pipeline_limpieza"],
+            cwd=str(ROOT_DIR),
+            check=True,
+        )
+        subprocess.run(
+            [sys.executable, "-m", "scripts.construir_maestro_gtfs"],
+            cwd=str(ROOT_DIR),
+            check=True,
+        )
+
     subprocess.run(
         [sys.executable, "-m", "scripts.construir_capa_silver"],
         cwd=str(ROOT_DIR),
