@@ -281,15 +281,31 @@ def main() -> None:
     logger.info("Acoplando predictores estructurales desde maestro_gtfs.parquet...")
     df_silver_nuevo = enriquecer_con_gtfs_estructural(df_emt=df_emt, df_maestro=df_maestro)
 
-    # 3. Acoplamiento espacial IDW (<= 500 m) y temporal backward (15 min) de tráfico (base Modelo 2)
-    logger.info("Calculando entorno espacial IDW y acoplando tráfico urbano (tolerancia 15 min)...")
-    df_silver_nuevo = acoplar_trafico_idw_temporal(
-        df_emt=df_silver_nuevo,
-        df_maestro=df_maestro,
-        df_trafico=df_trafico,
-        radio_m=500.0,
-        tolerancia="15m",
+    # 3. Acoplamiento espacial IDW (<= 500 m) y temporal backward (15 min) de tráfico por lotes de 5 días
+    logger.info("Calculando entorno espacial IDW y acoplando tráfico urbano por lotes (tolerancia 15 min)...")
+    df_silver_nuevo = df_silver_nuevo.with_columns(
+        pl.col("ts_emt_utc").dt.date().cast(pl.String).alias("_dia_utc")
     )
+    df_trafico = df_trafico.with_columns(
+        pl.col("timestamp_captura_utc").str.slice(0, 10).alias("_dia_utc")
+    )
+    dias_unicos = sorted(df_silver_nuevo["_dia_utc"].unique().to_list())
+    lotes_silver_trafico: list[pl.DataFrame] = []
+    for idx_b in range(0, len(dias_unicos), 5):
+        dias_lote = set(dias_unicos[idx_b : idx_b + 5])
+        emt_lote = df_silver_nuevo.filter(pl.col("_dia_utc").is_in(list(dias_lote))).drop("_dia_utc")
+        traf_lote = df_trafico.filter(pl.col("_dia_utc").is_in(list(dias_lote))).drop("_dia_utc")
+        lotes_silver_trafico.append(
+            acoplar_trafico_idw_temporal(
+                df_emt=emt_lote,
+                df_maestro=df_maestro,
+                df_trafico=traf_lote,
+                radio_m=500.0,
+                tolerancia="15m",
+            )
+        )
+    df_silver_nuevo = pl.concat(lotes_silver_trafico, how="diagonal_relaxed")
+    del lotes_silver_trafico, df_trafico
 
     # 4. Acoplamiento temporal backward (60 min) de meteorología (base Modelo 3)
     logger.info("Acoplando condiciones meteorológicas y persistencia hídrica (tolerancia 60 min)...")

@@ -33,6 +33,7 @@ jobs:
       - name: Ejecutar ciclo de reentrenamiento con autorreparación
         timeout-minutes: 75
         env:
+          PYTHONUNBUFFERED: "1"
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_DATASET_ID: ${{ secrets.HF_DATASET_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
