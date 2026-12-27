@@ -55,7 +55,9 @@ def descargar_historico_desde_hf(forzar_actualizacion: bool = False) -> dict[str
             token=api.token,
         )
         ruta_local.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ruta_cache, ruta_local)
+        if ruta_local.exists():
+            ruta_local.chmod(0o666)
+        shutil.copyfile(ruta_cache, ruta_local)
         resumen["parquets_actualizados"] += 1
         logging.info(f"[HF -> Local] Sincronizado {ruta_local}")
 
@@ -73,7 +75,9 @@ def descargar_historico_desde_hf(forzar_actualizacion: bool = False) -> dict[str
             repo_type="dataset",
             token=api.token,
         )
-        shutil.copy2(ruta_cache, ruta_local)
+        if ruta_local.exists():
+            ruta_local.chmod(0o666)
+        shutil.copyfile(ruta_cache, ruta_local)
         resumen["snapshots_gtfs_actualizados"] += 1
         logging.info(f"[HF -> Local] Snapshot GTFS descargado en {ruta_local}")
 
