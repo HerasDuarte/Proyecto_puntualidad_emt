@@ -24,11 +24,13 @@ Uso:
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
 import polars as pl
+from huggingface_hub import hf_hub_download
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -44,6 +46,7 @@ from src.utils import (  # noqa: E402
     acoplar_meteorologia_temporal,
     acoplar_trafico_idw_temporal,
     asignar_particion_temporal,
+    obtener_cliente_hf,
 )
 
 logging.basicConfig(
@@ -53,19 +56,40 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _fecha_iso_desde_archivo(ruta: Path) -> str:
+    stem = ruta.stem.split("_")[-1]
+    if len(stem) == 8 and stem.isdigit():
+        return f"{stem[:4]}-{stem[4:6]}-{stem[6:8]}"
+    return stem
+
+
 def cargar_y_sanear_fuentes(
     dir_raw: Path,
     dir_processed: Path,
     dir_quarantine: Path,
+    fechas_excluir: set[str] | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, pl.DataFrame]:
     """Carga las particiones Parquet diarias y ejecuta los pipelines oficiales de limpieza."""
     ruta_maestro = dir_processed / "maestro_gtfs.parquet"
     if not ruta_maestro.exists():
         raise FileNotFoundError(f"No se encuentra {ruta_maestro}. Ejecuta antes scripts/construir_maestro_gtfs.py")
 
-    archivos_emt = sorted((dir_raw / "realtime" / "emt").glob("emt_llegadas_*.parquet"))
-    archivos_trafico = sorted((dir_raw / "realtime" / "trafico").glob("trafico_sensores_*.parquet"))
-    archivos_meteo = sorted((dir_raw / "realtime" / "meteorologia").glob("meteo_madrid_*.parquet"))
+    excluir = fechas_excluir or set()
+    archivos_emt = [
+        f
+        for f in sorted((dir_raw / "realtime" / "emt").glob("emt_llegadas_*.parquet"))
+        if _fecha_iso_desde_archivo(f) not in excluir
+    ]
+    archivos_trafico = [
+        f
+        for f in sorted((dir_raw / "realtime" / "trafico").glob("trafico_sensores_*.parquet"))
+        if _fecha_iso_desde_archivo(f) not in excluir
+    ]
+    archivos_meteo = [
+        f
+        for f in sorted((dir_raw / "realtime" / "meteorologia").glob("meteo_madrid_*.parquet"))
+        if _fecha_iso_desde_archivo(f) not in excluir
+    ]
 
     if not archivos_emt or not archivos_trafico or not archivos_meteo:
         raise FileNotFoundError("Faltan particiones diarias Parquet en data/raw/realtime/ (emt, trafico o meteorologia).")
@@ -211,21 +235,56 @@ def main() -> None:
     dir_quarantine = ROOT_DIR / "data" / "quarantine"
     dir_processed.mkdir(parents=True, exist_ok=True)
 
-    # 1. Carga y saneamiento oficial de las 4 fuentes
+    df_silver_base: pl.DataFrame | None = None
+    fechas_consolidadas: set[str] = set()
+    if os.getenv("HF_TOKEN", "").strip():
+        try:
+            api_hf, repo_hf = obtener_cliente_hf()
+            ruta_prev_hf = hf_hub_download(
+                repo_id=repo_hf,
+                filename="analytics/capa_silver.parquet",
+                repo_type="dataset",
+                token=api_hf.token,
+            )
+            df_prev = pl.read_parquet(ruta_prev_hf)
+            if "ts_emt_utc" in df_prev.columns and df_prev.height > 0:
+                fechas_prev = sorted(
+                    set(df_prev["ts_emt_utc"].dt.date().cast(pl.String).to_list())
+                )
+                if len(fechas_prev) > 1:
+                    fechas_consolidadas = set(fechas_prev[:-1])
+                    df_silver_base = df_prev.filter(
+                        pl.col("ts_emt_utc")
+                        .dt.date()
+                        .cast(pl.String)
+                        .is_in(list(fechas_consolidadas))
+                    )
+                    if "split_temporal" in df_silver_base.columns:
+                        df_silver_base = df_silver_base.drop("split_temporal")
+                    logger.info(
+                        "Capa Silver previa recuperada desde HF: %s filas (%d días consolidados).",
+                        f"{df_silver_base.height:,}",
+                        len(fechas_consolidadas),
+                    )
+        except Exception:
+            logger.info("Sin Capa Silver previa en HF; construyendo histórico completo desde cero.")
+
+    # 1. Carga y saneamiento oficial de las 4 fuentes (solo días pendientes)
     df_maestro, df_emt, df_trafico, df_meteo = cargar_y_sanear_fuentes(
         dir_raw=dir_raw,
         dir_processed=dir_processed,
         dir_quarantine=dir_quarantine,
+        fechas_excluir=fechas_consolidadas,
     )
 
     # 2. Enriquecimiento estructural GTFS (base Modelo 1)
     logger.info("Acoplando predictores estructurales desde maestro_gtfs.parquet...")
-    df_silver = enriquecer_con_gtfs_estructural(df_emt=df_emt, df_maestro=df_maestro)
+    df_silver_nuevo = enriquecer_con_gtfs_estructural(df_emt=df_emt, df_maestro=df_maestro)
 
     # 3. Acoplamiento espacial IDW (<= 500 m) y temporal backward (15 min) de tráfico (base Modelo 2)
     logger.info("Calculando entorno espacial IDW y acoplando tráfico urbano (tolerancia 15 min)...")
-    df_silver = acoplar_trafico_idw_temporal(
-        df_emt=df_silver,
+    df_silver_nuevo = acoplar_trafico_idw_temporal(
+        df_emt=df_silver_nuevo,
         df_maestro=df_maestro,
         df_trafico=df_trafico,
         radio_m=500.0,
@@ -234,11 +293,16 @@ def main() -> None:
 
     # 4. Acoplamiento temporal backward (60 min) de meteorología (base Modelo 3)
     logger.info("Acoplando condiciones meteorológicas y persistencia hídrica (tolerancia 60 min)...")
-    df_silver = acoplar_meteorologia_temporal(
-        df_emt=df_silver,
+    df_silver_nuevo = acoplar_meteorologia_temporal(
+        df_emt=df_silver_nuevo,
         df_meteo=df_meteo,
         tolerancia="60m",
     )
+
+    if df_silver_base is not None and df_silver_base.height > 0:
+        df_silver = pl.concat([df_silver_base, df_silver_nuevo], how="diagonal_relaxed")
+    else:
+        df_silver = df_silver_nuevo
 
     # 5. Partición cronológica estricta por días naturales completos (train / val / test)
     logger.info("Asignando partición cronológica estricta por días completos (train / val / test)...")
@@ -253,6 +317,20 @@ def main() -> None:
     # 6. Persistencia optimizada en formato Apache Parquet ZSTD
     ruta_salida = dir_processed / "capa_silver.parquet"
     df_silver.write_parquet(ruta_salida, compression="zstd")
+
+    if os.getenv("HF_TOKEN", "").strip():
+        try:
+            api_hf, repo_hf = obtener_cliente_hf()
+            api_hf.upload_file(
+                path_or_fileobj=str(ruta_salida),
+                path_in_repo="analytics/capa_silver.parquet",
+                repo_id=repo_hf,
+                repo_type="dataset",
+                commit_message="chore(silver): actualizar cache incremental analytics/capa_silver.parquet",
+            )
+            logger.info("Capa Silver incremental respaldada en Hugging Face Hub (analytics/capa_silver.parquet).")
+        except Exception as exc_hf:
+            logger.warning("No se pudo subir cache de Capa Silver a HF: %s", exc_hf)
 
     peso_mb = ruta_salida.stat().st_size / (1024 * 1024)
     resumen_splits = (
