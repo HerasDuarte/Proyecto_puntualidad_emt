@@ -499,15 +499,46 @@ def ejecutar_ciclo_mlops() -> dict[str, Any]:
     historial.append(registro)
     guardar_historial_mlops(historial)
 
+    nombres_nivel = {
+        "nivel_3_meteo": "Nivel 3 (GTFS + Tráfico + Meteo)",
+        "nivel_2_trafico": "Nivel 2 (GTFS + Tráfico)",
+        "nivel_1_gtfs": "Nivel 1 (Solo GTFS)",
+    }
+    nombres_estrategia = {
+        "ventana_365d": "Histórico completo (hasta 365 días)",
+        "ventana_365d_autotuning": "Histórico completo con ajuste fino",
+        "autorreparacion_ventana_90d": "Autorreparación (últimos 90 días)",
+    }
+    nivel_legible = nombres_nivel.get(str(registro["nivel"]), str(registro["nivel"]).replace("_", " "))
+    estrategia_legible = nombres_estrategia.get(estrategia, estrategia.replace("_", " "))
+    algo_legible = str(registro["algoritmo"]).replace("_", " ")
+    mae_nuevo_min = round(float(registro["mae_test_seg"]) / 60.0, 2)
+    mae_champ_min = round(mae_champ / 60.0, 2)
+
+    if accion == "PROMOVIDO":
+        cabecera_res = "✅ *Nuevo modelo ganador activado en producción*"
+        pie_res = "La aplicación pública ya está prediciendo con este nuevo modelo."
+    else:
+        cabecera_res = "🛡️ *Se mantiene el modelo activo sin cambios*"
+        pie_res = (
+            "El candidato entrenado esta semana no superó al modelo vigente "
+            f"(diagnóstico: {estado_ev.lower()}), por lo que la app sigue operando con el ganador anterior."
+        )
+
     msg_tg = (
-        f"🧠 <b>Ciclo Semanal MLOps EMT Madrid</b>\n"
-        f"• Resultado: <b>{accion}</b> ({estado_ev} · <code>{estrategia}</code>)\n"
-        f"• Nivel / Modelo: <code>{registro['nivel']}</code> ({registro['algoritmo']})\n"
-        f"• MAE Test: <b>{registro['mae_test_seg']} s</b> (Champion previo: {mae_champ:.2f} s)\n"
-        f"• R² Test: <b>{registro['r2_test']}</b> | Acierto ±2 min: <b>{registro['pct_dentro_2min']} %</b>"
+        f"🧠 *Reentrenamiento Semanal MLOps · EMT Madrid*\n\n"
+        f"{cabecera_res}\n"
+        f"• *Mejor candidato:* {algo_legible} — {nivel_legible}\n"
+        f"• *Estrategia:* {estrategia_legible} ({n_filas:,} registros)\n".replace(",", ".")
+        + f"• *Error medio (MAE):* {registro['mae_test_seg']} s ({mae_nuevo_min} min) frente a {mae_champ:.2f} s ({mae_champ_min} min) del modelo activo\n"
+        f"• *Ajuste (R²):* {registro['r2_test']} | *Acierto en ±2 min:* {registro['pct_dentro_2min']} %\n\n"
+        f"ℹ️ {pie_res}"
     )
     if rechazos_act >= 3:
-        msg_tg += "\n🚨 <b>ALERTA DRIFT:</b> 3 ciclos consecutivos rechazados. Revisar fuentes."
+        msg_tg += (
+            "\n\n🚨 *AVISO DE DERIVA (DRIFT):* Llevamos 3 semanas consecutivas sin mejorar al modelo activo. "
+            "Conviene revisar la calidad de los datos de entrada."
+        )
     enviar_notificacion_telegram(msg_tg)
 
     return registro
