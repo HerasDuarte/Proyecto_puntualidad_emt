@@ -348,7 +348,10 @@ def ejecutar_ciclo_mlops() -> dict[str, Any]:
             dir_gtfs_raw = ROOT_DIR / "data" / "raw" / "gtfs"
             dir_gtfs_raw.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(zips_gtfs[-1], "r") as zf:
-                zf.extractall(dir_gtfs_raw)
+                for miembro in zf.infolist():
+                    if not miembro.is_dir() and miembro.filename.lower().endswith(".txt"):
+                        nombre_txt = Path(miembro.filename).name
+                        (dir_gtfs_raw / nombre_txt).write_bytes(zf.read(miembro.filename))
         subprocess.run(
             [sys.executable, "-m", "scripts.pipeline_limpieza"],
             cwd=str(ROOT_DIR),
