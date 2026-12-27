@@ -89,14 +89,18 @@ def cargar_y_sanear_fuentes(
         df_emt_cuarentena.write_parquet(ruta_cuarentena, compression="zstd")
         logger.info("Cuarentena EMT persistida: %d filas en %s", df_emt_cuarentena.height, ruta_cuarentena.name)
 
-    # 2. Tráfico urbano en tiempo real
-    lf_trafico = pl.scan_parquet(
-        str(dir_raw / "realtime" / "trafico" / "trafico_sensores_*.parquet"),
-        extra_columns="ignore",
-        missing_columns="insert",
-        cast_options=pl.ScanCastOptions(integer_cast="allow-float"),
-    )
-    df_trafico_limpio = limpiar_trafico_realtime(lf_trafico)
+    # 2. Tráfico urbano en tiempo real (saneo por partición diaria para acotar pico de RAM)
+    lotes_trafico: list[pl.DataFrame] = []
+    for f_traf in archivos_trafico:
+        lf_dia = pl.scan_parquet(
+            str(f_traf),
+            extra_columns="ignore",
+            missing_columns="insert",
+            cast_options=pl.ScanCastOptions(integer_cast="allow-float"),
+        )
+        lotes_trafico.append(limpiar_trafico_realtime(lf_dia))
+    df_trafico_limpio = pl.concat(lotes_trafico, how="diagonal_relaxed")
+    del lotes_trafico
 
     # 3. Meteorología en tiempo real
     lf_meteo = pl.concat([pl.scan_parquet(f) for f in archivos_meteo], how="diagonal_relaxed")

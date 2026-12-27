@@ -368,7 +368,7 @@ def ejecutar_ciclo_mlops() -> dict[str, Any]:
         )
 
     subprocess.run(
-        [sys.executable, "-m", "scripts.construir_capa_silver"],
+        [sys.executable, "-m", "scripts.construir_capa_silver", "--sin-sincronizar-hf"],
         cwd=str(ROOT_DIR),
         check=True,
     )
