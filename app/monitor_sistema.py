@@ -877,7 +877,25 @@ with tab_mlops:
         if {"Target", "MAE_Test_seg"}.issubset(df_met.columns):
             df_met = df_met.sort_values(
                 ["Target", "MAE_Test_seg"], ascending=[False, True]
+            ).reset_index(drop=True)
+            es_ganador = df_met["MAE_Test_seg"] == df_met.groupby("Target")["MAE_Test_seg"].transform("min")
+            df_met.insert(
+                0,
+                "Selección",
+                ["🏆 Mejor candidato" if g else "Candidato" for g in es_ganador],
             )
-        st.dataframe(df_met, width="stretch", hide_index=True)
+
+            def _resaltar_ganador(fila: pd.Series) -> list[str]:
+                if fila.get("Selección") == "🏆 Mejor candidato":
+                    return ["background-color: rgba(0, 168, 89, 0.18); font-weight: 600"] * len(fila)
+                return [""] * len(fila)
+
+            st.dataframe(
+                df_met.style.apply(_resaltar_ganador, axis=1),
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.dataframe(df_met, width="stretch", hide_index=True)
     else:
         st.info("No se encontró `models/metricas_comparativas.parquet`.")

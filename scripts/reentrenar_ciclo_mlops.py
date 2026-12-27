@@ -521,7 +521,7 @@ def ejecutar_ciclo_mlops() -> dict[str, Any]:
     else:
         cabecera_res = "🛡️ *Se mantiene el modelo activo sin cambios*"
         pie_res = (
-            "El candidato entrenado esta semana no superó al modelo vigente "
+            "El mejor candidato entrenado esta semana (entre los 24 modelos evaluados) no superó al modelo vigente "
             f"(diagnóstico: {estado_ev.lower()}), por lo que la app sigue operando con el ganador anterior."
         )
 
