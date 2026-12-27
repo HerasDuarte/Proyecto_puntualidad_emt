@@ -39,7 +39,10 @@ from src.config import (  # noqa: E402
 DIR_MODELS = ROOT_DIR / "models"
 
 from src.modelos import cargar_artefacto_modelo  # noqa: E402
-from src.utils import enviar_notificacion_telegram  # noqa: E402
+from src.utils import (  # noqa: E402
+    descargar_zip_gtfs_oficial,
+    enviar_notificacion_telegram,
+)
 
 load_dotenv()
 
@@ -341,17 +344,18 @@ def ejecutar_ciclo_mlops() -> dict[str, Any]:
     n_desc = descargar_ventana_hf(VENTANA_DIAS_ENTRENAMIENTO)
     ruta_maestro = ROOT_DIR / "data" / "processed" / "maestro_gtfs.parquet"
     if not ruta_maestro.exists():
+        import io
         import zipfile
 
+        dir_gtfs_raw = ROOT_DIR / "data" / "raw" / "gtfs"
+        dir_gtfs_raw.mkdir(parents=True, exist_ok=True)
         zips_gtfs = sorted((ROOT_DIR / "data" / "raw" / "versiones_gtfs").glob("gtfs_*.zip"))
-        if zips_gtfs:
-            dir_gtfs_raw = ROOT_DIR / "data" / "raw" / "gtfs"
-            dir_gtfs_raw.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(zips_gtfs[-1], "r") as zf:
-                for miembro in zf.infolist():
-                    if not miembro.is_dir() and miembro.filename.lower().endswith(".txt"):
-                        nombre_txt = Path(miembro.filename).name
-                        (dir_gtfs_raw / nombre_txt).write_bytes(zf.read(miembro.filename))
+        zip_bytes = zips_gtfs[-1].read_bytes() if zips_gtfs else descargar_zip_gtfs_oficial()
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            for miembro in zf.infolist():
+                if not miembro.is_dir() and miembro.filename.lower().endswith(".txt"):
+                    nombre_txt = Path(miembro.filename).name
+                    (dir_gtfs_raw / nombre_txt).write_bytes(zf.read(miembro.filename))
         subprocess.run(
             [sys.executable, "-m", "scripts.pipeline_limpieza"],
             cwd=str(ROOT_DIR),
