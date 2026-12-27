@@ -431,6 +431,34 @@ def ejecutar_ciclo_mlops() -> dict[str, Any]:
         RUTA_MODELO_ACTIVO.write_text(
             json.dumps(nuevo_champ, ensure_ascii=False, indent=2), encoding="utf-8"
         )
+
+        ruta_hist_champ = DIR_MODELS / "historial_champions.json"
+        hist_champs: list[dict[str, Any]] = []
+        if ruta_hist_champ.exists():
+            try:
+                hist_champs = json.loads(ruta_hist_champ.read_text(encoding="utf-8"))
+            except Exception:
+                hist_champs = []
+        if hist_champs and hist_champs[-1].get("fecha_fin_utc") is None:
+            hist_champs[-1]["fecha_fin_utc"] = ahora_iso
+        hist_champs.append(
+            {
+                "fecha_inicio_utc": ahora_iso,
+                "fecha_fin_utc": None,
+                "algoritmo": candidato.get("algoritmo", "LightGBM"),
+                "archivo_joblib": candidato.get("archivo_joblib"),
+                "estrategia": estrategia,
+                "mae_test_seg": candidato.get("mae_test_seg"),
+                "r2_test": candidato.get("r2_test"),
+                "pct_dentro_2min": candidato.get("pct_dentro_2min"),
+                "filas_entrenamiento": n_filas,
+                "git_commit_sha": linaje.get("git_commit_sha", "-"),
+            }
+        )
+        ruta_hist_champ.write_text(
+            json.dumps(hist_champs[-104:], ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
         accion = "PROMOVIDO"
         rechazos_act = 0
     else:

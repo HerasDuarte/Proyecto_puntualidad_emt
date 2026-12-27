@@ -428,8 +428,8 @@ with tab_mlops:
             m_test = art.get("metricas_test") or {}
             if actualizado_champ:
                 st.caption(
-                    f"Artefacto activo: `{archivo_champ}` · Estrategia: `{estrategia_champ}` · "
-                    f"Promovido: **{formatear_hora_madrid(actualizado_champ)}**"
+                    f"Prediciendo en vivo desde: **{formatear_hora_madrid(actualizado_champ)}** · "
+                    f"Artefacto activo: `{archivo_champ}` · Estrategia: `{estrategia_champ}`"
                 )
             m1, m2, m3, m4 = st.columns(4)
             m1.metric("Algoritmo Champion", str(art.get("algoritmo", "LightGBM")))
@@ -452,6 +452,37 @@ with tab_mlops:
             st.error(f"Error al inspeccionar artefacto ganador: {exc_m}")
     else:
         st.warning(f"No se encontró `{ruta_ganador}`.")
+
+    ruta_hist_champs = ROOT_DIR / "models" / "historial_champions.json"
+    if ruta_hist_champs.exists():
+        try:
+            import json
+
+            champs_list = json.loads(ruta_hist_champs.read_text(encoding="utf-8"))
+            if champs_list:
+                st.divider()
+                st.markdown("#### 🏆 Histórico de Modelos Ganadores en Producción (Champions)")
+                filas_c = []
+                for c in reversed(champs_list):
+                    f_ini = formatear_hora_madrid(c.get("fecha_inicio_utc"))
+                    f_fin_raw = c.get("fecha_fin_utc")
+                    f_fin = formatear_hora_madrid(f_fin_raw) if f_fin_raw else "🟢 En activo"
+                    filas_c.append(
+                        {
+                            "Inicio vigencia (Madrid)": f_ini,
+                            "Fin vigencia (Madrid)": f_fin,
+                            "Algoritmo": c.get("algoritmo", "-"),
+                            "Estrategia": c.get("estrategia", "-"),
+                            "MAE Test (s)": c.get("mae_test_seg"),
+                            "R² Test": c.get("r2_test"),
+                            "Acierto ±2 min (%)": c.get("pct_dentro_2min"),
+                            "Filas": c.get("filas_entrenamiento"),
+                            "Commit": c.get("git_commit_sha", "-"),
+                        }
+                    )
+                st.dataframe(pd.DataFrame(filas_c), width="stretch", hide_index=True)
+        except Exception:
+            pass
 
     ruta_hist_mlops = ROOT_DIR / "models" / "historial_entrenamientos.json"
     if ruta_hist_mlops.exists():
