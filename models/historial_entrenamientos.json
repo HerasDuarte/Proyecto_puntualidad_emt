@@ -1,0 +1,16 @@
+[
+  {
+    "fecha_utc": "2026-12-27T14:30:26.514760+00:00",
+    "accion": "RECHAZADO",
+    "estado_evolucion": "DEGRADADA",
+    "estrategia": "ventana_365d",
+    "nuevos_parquets_hf": 119,
+    "filas_silver": 55405,
+    "nivel": "nivel_2_trafico",
+    "algoritmo": "Ridge_Lineal",
+    "mae_test_seg": 149.37,
+    "r2_test": 0.7856,
+    "pct_dentro_2min": 0.0,
+    "rechazos_consecutivos": 1
+  }
+]
