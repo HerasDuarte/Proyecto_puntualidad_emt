@@ -19,6 +19,7 @@ Uso:
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import sys
@@ -52,6 +53,14 @@ TARGETS_OBJETIVO: tuple[str, ...] = (
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Entrenamiento comparativo de modelos EMT.")
+    parser.add_argument(
+        "--sin-random-forest",
+        action="store_true",
+        help="Omite RandomForestRegressor para acelerar el reentrenamiento continuo en CI.",
+    )
+    args = parser.parse_args()
+
     ruta_silver = ROOT_DIR / "data" / "processed" / "capa_silver.parquet"
     if not ruta_silver.exists():
         raise FileNotFoundError(f"No se encuentra {ruta_silver}. Ejecuta antes scripts/construir_capa_silver.py")
@@ -80,7 +89,11 @@ def main() -> None:
                 len(dataset.columnas_cat),
             )
 
-            resultados_nivel, ganador = entrenar_y_comparar_candidatos(dataset=dataset, random_state=42)
+            resultados_nivel, ganador = entrenar_y_comparar_candidatos(
+                dataset=dataset,
+                random_state=42,
+                incluir_random_forest=not args.sin_random_forest,
+            )
             todos_resultados.extend(resultados_nivel)
 
             nombre_artefacto = f"{nivel}_{target}.joblib"

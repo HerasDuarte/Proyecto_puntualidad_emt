@@ -268,9 +268,8 @@ def _ejecutar_pipeline_entrenamiento(auto_tuning: bool = False) -> None:
     if auto_tuning:
         env_sub["MLOPS_AUTO_TUNING"] = "1"
     subprocess.run(
-        [sys.executable, "-m", "scripts.entrenar_modelos"],
+        [sys.executable, "-m", "scripts.entrenar_modelos", "--sin-random-forest"],
         cwd=str(ROOT_DIR),
-        env=env_sub,
         check=True,
     )
 
