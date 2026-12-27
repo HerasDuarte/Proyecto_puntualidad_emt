@@ -92,12 +92,18 @@ def cargar_y_sanear_fuentes(
     # 2. Tráfico urbano en tiempo real (saneo por partición diaria para acotar pico de RAM)
     lotes_trafico: list[pl.DataFrame] = []
     for f_traf in archivos_trafico:
-        lf_dia = pl.scan_parquet(
-            str(f_traf),
-            extra_columns="ignore",
-            missing_columns="insert",
-            cast_options=pl.ScanCastOptions(integer_cast="allow-float"),
-        )
+        lf_dia = pl.scan_parquet(str(f_traf))
+        cols_dia = lf_dia.collect_schema().names()
+        if "nivelServicio" in cols_dia and "nivel_servicio" not in cols_dia:
+            lf_dia = lf_dia.rename({"nivelServicio": "nivel_servicio"})
+            cols_dia = lf_dia.collect_schema().names()
+        faltantes = [
+            pl.lit(None, dtype=pl.Float32).alias(c)
+            for c in ("nivel_servicio", "lat", "lon")
+            if c not in cols_dia
+        ]
+        if faltantes:
+            lf_dia = lf_dia.with_columns(faltantes)
         lotes_trafico.append(limpiar_trafico_realtime(lf_dia))
     df_trafico_limpio = pl.concat(lotes_trafico, how="diagonal_relaxed")
     del lotes_trafico
