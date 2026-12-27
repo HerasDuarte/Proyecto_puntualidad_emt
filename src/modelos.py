@@ -326,6 +326,7 @@ def entrenar_y_comparar_candidatos(
                         n_estimators=120,
                         max_depth=16,
                         min_samples_leaf=20,
+                        max_samples=0.4,
                         n_jobs=-1,
                         random_state=random_state,
                     ),
