@@ -231,9 +231,22 @@ def aplicar_ventana_y_saneamiento_silver(
         if dias_sanos:
             df = df.loc[dia_str.isin(dias_sanos)].copy()
 
+    if col_ts is not None and not df.empty:
+        dias_act = pd.to_datetime(df[col_ts], utc=True, errors="coerce").dt.strftime("%Y-%m-%d")
+        dias_unicos = sorted(dias_act.dropna().unique().tolist())
+        n_d = len(dias_unicos)
+        if n_d >= 3:
+            corte_train = max(1, min(n_d - 2, int(round(n_d * 0.75))))
+            corte_val = max(corte_train + 1, min(n_d - 1, int(round(n_d * 0.85))))
+            set_train = set(dias_unicos[:corte_train])
+            set_val = set(dias_unicos[corte_train:corte_val])
+            df["split_temporal"] = [
+                "train" if d in set_train else ("val" if d in set_val else "test")
+                for d in dias_act
+            ]
+
     df.to_parquet(ruta_silver, index=False, compression="zstd")
     return len(df)
-
 def seleccionar_mejor_candidato(
     ruta_metricas: Path = RUTA_METRICAS_PARQUET,
 ) -> dict[str, Any] | None:
