@@ -1,36 +1,36 @@
 {
-  "fecha_entrenamiento_utc": "2026-12-27T14:43:00.845236+00:00",
+  "fecha_entrenamiento_utc": "2026-12-27T15:04:03.355752+00:00",
   "filas_capa_silver": 55405,
   "ganadores_por_nivel": [
     {
       "nivel": "nivel_1_gtfs",
       "target": "emt_desviacion_headway_seg",
-      "algoritmo_ganador": "XGBoost",
+      "algoritmo_ganador": "Random_Forest",
       "archivo": "nivel_1_gtfs_emt_desviacion_headway_seg.joblib",
-      "mae_test_seg": 261.49,
-      "rmse_test_seg": 352.64,
-      "r2_test": -0.0173,
-      "acierto_2min_pct": 31.81
+      "mae_test_seg": 225.19,
+      "rmse_test_seg": 308.48,
+      "r2_test": 0.2215,
+      "acierto_2min_pct": 38.56
     },
     {
       "nivel": "nivel_2_trafico",
       "target": "emt_desviacion_headway_seg",
-      "algoritmo_ganador": "XGBoost",
+      "algoritmo_ganador": "Random_Forest",
       "archivo": "nivel_2_trafico_emt_desviacion_headway_seg.joblib",
-      "mae_test_seg": 263.67,
-      "rmse_test_seg": 353.19,
-      "r2_test": -0.0204,
-      "acierto_2min_pct": 30.4
+      "mae_test_seg": 223.84,
+      "rmse_test_seg": 307.97,
+      "r2_test": 0.2241,
+      "acierto_2min_pct": 39.16
     },
     {
       "nivel": "nivel_3_meteo",
       "target": "emt_desviacion_headway_seg",
-      "algoritmo_ganador": "XGBoost",
+      "algoritmo_ganador": "Random_Forest",
       "archivo": "nivel_3_meteo_emt_desviacion_headway_seg.joblib",
-      "mae_test_seg": 263.64,
-      "rmse_test_seg": 353.18,
-      "r2_test": -0.0204,
-      "acierto_2min_pct": 30.42
+      "mae_test_seg": 224.46,
+      "rmse_test_seg": 308.54,
+      "r2_test": 0.2212,
+      "acierto_2min_pct": 38.92
     },
     {
       "nivel": "nivel_1_gtfs",
@@ -45,25 +45,37 @@
     {
       "nivel": "nivel_2_trafico",
       "target": "emt_exceso_espera_seg",
-      "algoritmo_ganador": "Ridge_Lineal",
+      "algoritmo_ganador": "Random_Forest",
       "archivo": "nivel_2_trafico_emt_exceso_espera_seg.joblib",
-      "mae_test_seg": 149.37,
-      "rmse_test_seg": 233.58,
-      "r2_test": 0.7856,
-      "acierto_2min_pct": 57.75
+      "mae_test_seg": 164.78,
+      "rmse_test_seg": 232.0,
+      "r2_test": 0.7885,
+      "acierto_2min_pct": 49.51
     },
     {
       "nivel": "nivel_3_meteo",
       "target": "emt_exceso_espera_seg",
-      "algoritmo_ganador": "LightGBM",
+      "algoritmo_ganador": "Random_Forest",
       "archivo": "nivel_3_meteo_emt_exceso_espera_seg.joblib",
-      "mae_test_seg": 166.75,
-      "rmse_test_seg": 226.45,
-      "r2_test": 0.7985,
-      "acierto_2min_pct": 44.56
+      "mae_test_seg": 166.53,
+      "rmse_test_seg": 234.32,
+      "r2_test": 0.7843,
+      "acierto_2min_pct": 49.38
     }
   ],
   "comparativa_completa": [
+    {
+      "Nivel": "nivel_1_gtfs",
+      "Target": "emt_desviacion_headway_seg",
+      "Algoritmo": "Random_Forest",
+      "MAE_Val_seg": 251.99,
+      "RMSE_Val_seg": 339.67,
+      "R2_Val": 0.1749,
+      "MAE_Test_seg": 225.19,
+      "RMSE_Test_seg": 308.48,
+      "R2_Test": 0.2215,
+      "Acierto_<=2min_%": 38.56
+    },
     {
       "Nivel": "nivel_1_gtfs",
       "Target": "emt_desviacion_headway_seg",
@@ -103,6 +115,18 @@
     {
       "Nivel": "nivel_2_trafico",
       "Target": "emt_desviacion_headway_seg",
+      "Algoritmo": "Random_Forest",
+      "MAE_Val_seg": 249.94,
+      "RMSE_Val_seg": 337.97,
+      "R2_Val": 0.1832,
+      "MAE_Test_seg": 223.84,
+      "RMSE_Test_seg": 307.97,
+      "R2_Test": 0.2241,
+      "Acierto_<=2min_%": 39.16
+    },
+    {
+      "Nivel": "nivel_2_trafico",
+      "Target": "emt_desviacion_headway_seg",
       "Algoritmo": "XGBoost",
       "MAE_Val_seg": 303.35,
       "RMSE_Val_seg": 395.95,
@@ -135,6 +159,18 @@
       "RMSE_Test_seg": 474.84,
       "R2_Test": -0.8445,
       "Acierto_<=2min_%": 15.0
+    },
+    {
+      "Nivel": "nivel_3_meteo",
+      "Target": "emt_desviacion_headway_seg",
+      "Algoritmo": "Random_Forest",
+      "MAE_Val_seg": 250.21,
+      "RMSE_Val_seg": 338.25,
+      "R2_Val": 0.1818,
+      "MAE_Test_seg": 224.46,
+      "RMSE_Test_seg": 308.54,
+      "R2_Test": 0.2212,
+      "Acierto_<=2min_%": 38.92
     },
     {
       "Nivel": "nivel_3_meteo",
@@ -199,6 +235,18 @@
     {
       "Nivel": "nivel_1_gtfs",
       "Target": "emt_exceso_espera_seg",
+      "Algoritmo": "Random_Forest",
+      "MAE_Val_seg": 156.5,
+      "RMSE_Val_seg": 236.04,
+      "R2_Val": 0.7888,
+      "MAE_Test_seg": 164.59,
+      "RMSE_Test_seg": 231.76,
+      "R2_Test": 0.789,
+      "Acierto_<=2min_%": 49.8
+    },
+    {
+      "Nivel": "nivel_1_gtfs",
+      "Target": "emt_exceso_espera_seg",
       "Algoritmo": "Ridge_Lineal",
       "MAE_Val_seg": 158.46,
       "RMSE_Val_seg": 254.43,
@@ -207,6 +255,18 @@
       "RMSE_Test_seg": 234.32,
       "R2_Test": 0.7843,
       "Acierto_<=2min_%": 57.77
+    },
+    {
+      "Nivel": "nivel_2_trafico",
+      "Target": "emt_exceso_espera_seg",
+      "Algoritmo": "Random_Forest",
+      "MAE_Val_seg": 156.98,
+      "RMSE_Val_seg": 235.85,
+      "R2_Val": 0.7891,
+      "MAE_Test_seg": 164.78,
+      "RMSE_Test_seg": 232.0,
+      "R2_Test": 0.7885,
+      "Acierto_<=2min_%": 49.51
     },
     {
       "Nivel": "nivel_2_trafico",
@@ -243,6 +303,18 @@
       "RMSE_Test_seg": 239.21,
       "R2_Test": 0.7752,
       "Acierto_<=2min_%": 38.06
+    },
+    {
+      "Nivel": "nivel_3_meteo",
+      "Target": "emt_exceso_espera_seg",
+      "Algoritmo": "Random_Forest",
+      "MAE_Val_seg": 159.63,
+      "RMSE_Val_seg": 238.94,
+      "R2_Val": 0.7836,
+      "MAE_Test_seg": 166.53,
+      "RMSE_Test_seg": 234.32,
+      "R2_Test": 0.7843,
+      "Acierto_<=2min_%": 49.38
     },
     {
       "Nivel": "nivel_3_meteo",
