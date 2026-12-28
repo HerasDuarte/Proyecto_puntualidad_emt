@@ -1,8 +1,8 @@
 # 🚌 Predicción de Puntualidad en la Red de Autobuses de la EMT de Madrid
 ### Estudio Comparativo mediante Enriquecimiento Progresivo de Datos (*GTFS + Tráfico Urbano + Meteorología*)
 
-[![Streamlit App](https://proyecto-emt-madrid-live.streamlit.app/)](https://proyecto-emt-madrid-live.streamlit.app/)
-[![CI Pipeline](https://github.com/HerasDuarte/Proyecto_puntualidad_emt)](https://github.com/HerasDuarte/Proyecto_puntualidad_emt)
+[![Streamlit App](https://streamlit.io)](https://proyecto-emt-madrid-live.streamlit.app/)
+[![CI Pipeline](https://github.com)](https://github.com/HerasDuarte/Proyecto_puntualidad_emt)
 
 > 🌐 **Cuadro de Mando en Producción (Tiempo Real):** Explora la red, consulta paradas en vivo, monitoriza la congestión vial y audita el catálogo GTFS en directo en **[proyecto-emt-madrid-live.streamlit.app](https://proyecto-emt-madrid-live.streamlit.app/)**.
 
