@@ -592,12 +592,13 @@ with tab_mlops:
         ROJO_EMT = "#E30613"
         VERDE_EMT = "#00A859"
 
-        tab_g1, tab_g2, tab_g3, tab_g4 = st.tabs(
+        tab_g1, tab_g2, tab_g3, tab_g4, tab_g5 = st.tabs(
             [
                 "⚖️ Ventaja Neta por Consulta",
                 "📈 Trayectoria: Paso Real vs. Predicciones",
                 "🎯 Dispersión Global (Predicción vs. Realidad)",
                 "📊 Distribución Global por Margen de Error",
+                "🚦 Riesgo Operativo (Perder el Bus)",
             ]
         )
 
@@ -859,6 +860,127 @@ with tab_mlops:
                 )
             )
             st.altair_chart(barras_tramos + etiquetas_tramos, width="stretch")
+
+        with tab_g5:
+            etiqueta_ia_r = f"Modelo IA ({algoritmo_activo})"
+
+            def _clasificar_riesgo_viajero(pred_min: float, real_min: float) -> str:
+                diff = pred_min - real_min
+                if diff > 1.5:
+                    return "🔴 Riesgo de perder el bus (Predicción > Real + 1,5 min)"
+                if diff < -1.5:
+                    return "🟡 Espera extra en parada (Predicción < Real − 1,5 min)"
+                return "🟢 Acierto operativo (|Error| ≤ 1,5 min)"
+
+            estados_riesgo = [
+                "🟢 Acierto operativo (|Error| ≤ 1,5 min)",
+                "🟡 Espera extra en parada (Predicción < Real − 1,5 min)",
+                "🔴 Riesgo de perder el bus (Predicción > Real + 1,5 min)",
+            ]
+            res_emt_r = [
+                _clasificar_riesgo_viajero(p, r)
+                for p, r in zip(df_plot["pred_emt_min"], df_plot["real_min"], strict=False)
+            ]
+            res_ia_r = [
+                _clasificar_riesgo_viajero(p, r)
+                for p, r in zip(df_plot["pred_ia_min"], df_plot["real_min"], strict=False)
+            ]
+            n_tot_r = max(1, len(df_plot))
+
+            pct_riesgo_emt = (sum(1 for x in res_emt_r if x.startswith("🔴")) / n_tot_r) * 100.0
+            pct_riesgo_ia = (sum(1 for x in res_ia_r if x.startswith("🔴")) / n_tot_r) * 100.0
+            pct_ok_emt = (sum(1 for x in res_emt_r if x.startswith("🟢")) / n_tot_r) * 100.0
+            pct_ok_ia = (sum(1 for x in res_ia_r if x.startswith("🟢")) / n_tot_r) * 100.0
+            pct_esp_emt = (sum(1 for x in res_emt_r if x.startswith("🟡")) / n_tot_r) * 100.0
+            pct_esp_ia = (sum(1 for x in res_ia_r if x.startswith("🟡")) / n_tot_r) * 100.0
+
+            r1, r2, r3 = st.columns(3)
+            r1.metric(
+                "🔴 Riesgo de perder el bus (> +1,5 min)",
+                f"IA: {pct_riesgo_ia:.1f} %",
+                delta=f"{pct_riesgo_ia - pct_riesgo_emt:+.1f} pts vs EMT ({pct_riesgo_emt:.1f} %)",
+                delta_color="inverse",
+            )
+            r2.metric(
+                "🟢 Acierto operativo (±1,5 min)",
+                f"IA: {pct_ok_ia:.1f} %",
+                delta=f"{pct_ok_ia - pct_ok_emt:+.1f} pts vs EMT ({pct_ok_emt:.1f} %)",
+                delta_color="normal",
+            )
+            r3.metric(
+                "🟡 Espera extra en parada (< −1,5 min)",
+                f"IA: {pct_esp_ia:.1f} %",
+                delta=f"{pct_esp_ia - pct_esp_emt:+.1f} pts vs EMT ({pct_esp_emt:.1f} %)",
+                delta_color="off",
+            )
+
+            filas_riesgo: list[dict[str, Any]] = []
+            for est_nom in estados_riesgo:
+                c_emt = sum(1 for x in res_emt_r if x == est_nom)
+                c_ia = sum(1 for x in res_ia_r if x == est_nom)
+                filas_riesgo.append(
+                    {
+                        "Impacto": est_nom,
+                        "Sistema": "EMT Oficial",
+                        "Porcentaje": round((c_emt / n_tot_r) * 100.0, 1),
+                        "Consultas": c_emt,
+                    }
+                )
+                filas_riesgo.append(
+                    {
+                        "Impacto": est_nom,
+                        "Sistema": etiqueta_ia_r,
+                        "Porcentaje": round((c_ia / n_tot_r) * 100.0, 1),
+                        "Consultas": c_ia,
+                    }
+                )
+
+            df_riesgo = pd.DataFrame(filas_riesgo)
+            max_pct_r = min(100.0, float(df_riesgo["Porcentaje"].max()) + 10.0)
+            barras_riesgo = (
+                alt.Chart(df_riesgo)
+                .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
+                .encode(
+                    y=alt.Y(
+                        "Impacto:N",
+                        sort=estados_riesgo,
+                        title=None,
+                        axis=alt.Axis(labelLimit=340),
+                    ),
+                    yOffset="Sistema:N",
+                    x=alt.X(
+                        "Porcentaje:Q",
+                        title="% de consultas validadas por impacto real en el viajero",
+                        scale=alt.Scale(domain=[0, max_pct_r]),
+                    ),
+                    color=alt.Color(
+                        "Sistema:N",
+                        scale=alt.Scale(
+                            domain=["EMT Oficial", etiqueta_ia_r],
+                            range=[AZUL_EMT, ROJO_EMT],
+                        ),
+                        legend=alt.Legend(orient="top", title=None, labelLimit=220),
+                    ),
+                    tooltip=[
+                        "Impacto",
+                        "Sistema",
+                        alt.Tooltip("Porcentaje:Q", format=".1f", title="% Consultas"),
+                        "Consultas",
+                    ],
+                )
+                .properties(height=340)
+            )
+            etiquetas_riesgo = (
+                alt.Chart(df_riesgo)
+                .mark_text(align="left", baseline="middle", dx=5, color="#cbd5e1", fontSize=11)
+                .encode(
+                    y=alt.Y("Impacto:N", sort=estados_riesgo),
+                    yOffset="Sistema:N",
+                    x="Porcentaje:Q",
+                    text=alt.Text("Porcentaje:Q", format=".1f"),
+                )
+            )
+            st.altair_chart(barras_riesgo + etiquetas_riesgo, width="stretch")
 
         with st.expander("📋 Ver detalle tabular de las últimas llegadas validadas", expanded=False):
             st.dataframe(df_val, width="stretch", hide_index=True)
