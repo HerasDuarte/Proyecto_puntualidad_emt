@@ -141,7 +141,6 @@ def preparar_matriz_modelado(
     """
     if target not in TARGETS_DISPONIBLES:
         raise ValueError(f"Target '{target}' no soportado. Opciones válidas: {TARGETS_DISPONIBLES}")
-    if nivel not in ESQUEMA_NIVELES:
         raise ValueError(f"Nivel '{nivel}' no soportado. Opciones válidas: {list(ESQUEMA_NIVELES.keys())}")
 
     esquema = ESQUEMA_NIVELES[nivel]
@@ -353,7 +352,11 @@ def entrenar_y_comparar_candidatos(
         )
 
     # 3. LightGBM (Gradient Boosting con soporte categórico nativo y early stopping en Val)
+    # Pérdida cuantílica asimétrica (percentil 0,38): penaliza ~1,6x más pasarse
+    # por arriba (riesgo de perder el bus) que quedarse corto (espera extra en parada).
     modelo_lgb = lgb.LGBMRegressor(
+        objective="quantile",
+        alpha=0.38,
         n_estimators=800,
         learning_rate=0.05,
         num_leaves=63,
@@ -390,7 +393,11 @@ def entrenar_y_comparar_candidatos(
     )
 
     # 4. XGBoost (Gradient Boosting con soporte categórico experimental nativo y early stopping en Val)
+    # Regresión cuantílica nativa de XGBoost (percentil 0,38) alineada con el
+    # coste asimétrico de transporte público (minimizar riesgo de perder el bus).
     modelo_xgb = xgb.XGBRegressor(
+        objective="reg:quantileerror",
+        quantile_alpha=0.38,
         n_estimators=800,
         learning_rate=0.05,
         max_depth=8,
