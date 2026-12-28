@@ -54,7 +54,7 @@ Proyecto_puntualidad_emt/
 │       ├── cuarentena/                  # Registros huérfanos aislados pendientes de reconciliación
 │       └── versiones_gtfs/              # Historial JSON y copias versionadas de maestro_gtfs
 ├── docs/                                # Diccionarios de datos auditados (01 a 13)
-├── models/                              # Artefactos entrenados (.joblib) y métricas comparativas JSON/Parquet
+├── models/                              # Artefactos .joblib, modelo_activo.json e historial_champions.json
 ├── notebooks/                           # EDAs estructurales y espaciales (01 a 15)
 ├── reports/                             # Mapas estáticos PNG e interactivos HTML
 ├── src/
@@ -109,7 +109,7 @@ Acceso privado protegido mediante autenticación *Fail-Closed* (`ADMIN_PASSWORD`
 
 - **🗂️ Auditoría GTFS e Insights de Red:** Control de versiones oficiales GTFS con histórico de *snapshots* y cuarentenas, semáforo de líneas tensionadas del día, ranking histórico de reincidencia y Top 15 tramos con mayor carga vial.
 
-- **🧠 Modelos ML en Producción (MLOps) y Ground Truth Loop:** Inspección del modelo *Champion* activo (`models/modelo_activo.json`), historial de evolución semanal, linaje completo (`gtfs_version_tag`, rango Silver y *commit SHA*) y auditoría real en vivo (`MAE` EMT Oficial vs. `MAE` Modelo IA) alimentada automáticamente por el recolector de fondo en la ventana final de llegada (`-3 min`) de cada parada consultada.
+- **🧠 Modelos ML en Producción (MLOps) y Ground Truth Loop:** Inspección del modelo *Champion* activo (`models/modelo_activo.json`), bitácora histórica de modelos ganadores con fechas de inicio y fin de vigencia (`historial_champions.json`), tabla comparativa completa resaltando el mejor candidato por objetivo, linaje completo (`gtfs_version_tag`, rango Silver y *commit SHA*) y auditoría real en vivo alimentada por las consultas ciudadanas y una sonda estratificada 24/7 (`96` llegadas/día), incluyendo el monitor de **Riesgo Operativo para el Viajero** (*Acierto ±1,5 min*, *Espera extra en parada* y *Riesgo de perder el bus*).
 
 ---
 
@@ -146,6 +146,8 @@ El pipeline de ingeniería procesa y valida **8 tablas relacionales** y las cons
 | **Modelo 1** | *Baseline Estructural* | `maestro_gtfs.parquet` + Llegadas reales EMT (target) | ¿Cuánto retraso se explica únicamente por la estructura de la red, la hora y la saturación planificada? |
 | **Modelo 2** | *Contexto Vial* | Modelo 1 + **Tráfico Ayuntamiento de Madrid (`src/sensores_trafico.py`)** | ¿En qué porcentaje se reduce el error (`MAE` / `RMSE`) al incorporar la intensidad y carga real del tráfico cercano? |
 | **Modelo 3** | *Multimodal Completo* | Modelo 2 + **Meteorología 15 min (`src/meteorologia.py`)** | ¿Cuál es la ganancia marginal adicional al añadir lluvia, visibilidad, viento y temperatura al modelo? |
+
+> **Optimización de Coste Asimétrico (Regresión Cuantílica `0,38`):** En transporte público, sobrestimar el tiempo de llegada (*hacer que el viajero pierda el autobús*) es mucho más perjudicial que subestimarlo ligeramente (*esperar 1 minuto extra en la marquesina*). Por ello, **LightGBM** y **XGBoost** entrenan con función de pérdida cuantílica (`0,38`), penalizando ~1,6× más las sobreestimaciones frente a las subestimaciones.
 
 ## 🚀 Instalación y Ejecución del Pipeline
 
@@ -206,7 +208,7 @@ pytest
   * **Tráfico Municipal (`*/5 * * * *` con conmutación adaptativa `5m / 15m`):** Sondeo ligero directo (`FETCH_5M`) cada 5 minutos del boletín en vivo del Ayuntamiento de Madrid comprimido en **GZIP**; ante bloqueos WAF `403` (Akamai), conmuta automáticamente a **Cloudflare Browser Rendering (`@cloudflare/puppeteer`, modo `BROWSER_15M`)** cada 15 minutos (`96` tomas/día) garantizando cobertura continua 24h dentro de la cuota gratuita diaria y retornando de forma autónoma al modo de 5 minutos en cuanto cesa el filtro.
   * **Meteorología Madrid (`*/15 * * * *`):** Observaciones instrumentales reales de la estación **AEMET OpenData (`3195` Madrid-Retiro)** con respaldo automático europeo mediante **MET Norway (`api.met.no`)** sobre Madrid centro.
 * **Sincronización transaccional (`scripts/sincronizar_desde_cloudflare.py`):** Descarga los registros acumulados desde D1, los anexa deduplicados en `data/raw/realtime/*.parquet` y purga únicamente los IDs ya verificados en disco.
-* **Estado actual — Sistema 100 % Autónomo en Producción (MLOps + XAI + Ground Truth Loop):** Captura continua 24/7 en Cloudflare Workers + D1, respaldo multi-nube sin tarjeta (Hugging Face + GitHub Releases), `43` pruebas automatizadas en verde (`pytest`), arquitectura dual en Streamlit con explicabilidad local SHAP (`pred_contrib=True`) en lenguaje ciudadano, auditoría de precisión real en vivo (*Ground Truth Loop*) y ciclo semanal desatendido de reentrenamiento con autorreparación *Champion vs. Challenger* y linaje completo (`models/modelo_activo.json`).
+* **Estado actual — Sistema 100 % Autónomo en Producción (MLOps + XAI + Ground Truth Loop):** Captura continua 24/7 en Cloudflare Workers + D1, respaldo multi-nube sin tarjeta (Hugging Face + GitHub Releases), `43` pruebas automatizadas en verde (`pytest`), arquitectura dual en Streamlit con explicabilidad local SHAP (`pred_contrib=True`) en lenguaje ciudadano, auditoría de precisión real en vivo alimentada por consultas reales y sonda estratificada 24/7 (`96` llegadas/día) con monitor de riesgo operativo (*perder el bus*) y ciclo semanal desatendido sobre `analytics/capa_silver.parquet` incremental con protocolo *Champion vs. Challenger*, registro histórico de vigencia de ganadores (`models/historial_champions.json`), autorreparación ante *drift* y parte semanal en **Telegram**.
 - **Archivado Autónomo Cloud-to-Cloud (`sincronizar_nube_hf.yml`):** Cada madrugada, un flujo programado en GitHub Actions ejecuta `scripts/archivar_nube_a_hf.py` para extraer de forma transaccional los registros acumulados en D1, optimizar enteros a `Int32` y anexarlos en **Apache Parquet comprimido con ZSTD (nivel 3)** en Hugging Face Datasets (`HerasDuarte/emt-madrid-realtime-data`). Solo tras confirmar la subida se purgan los registros archivados en D1.
 - **Auditoría Independiente del Catálogo GTFS (`auditar_gtfs.yml`):** Un segundo *workflow* diario ejecuta `scripts/auditar_gtfs_nube.py` para verificar los *hashes* SHA-256 de las 8 tablas operativas frente a `datos.emtmadrid.es`, registrar el estado explícito del último intento (`'ok'` / `'error'`) y, si detecta novedades, actualizar los catálogos de Streamlit, regenerar `cloudflare_worker/src/paradas.ts` y redesplegar el Worker mediante `wrangler`.
 - **Descarga Incremental Local:** El módulo `scripts/descargar_historico_hf.py` sincroniza localmente desde Hugging Face únicamente los archivos `.parquet` que aún no existen en `data/raw/realtime/`.
@@ -221,7 +223,7 @@ pytest
 * **Fase 3A — Auditoría Espacial de Tráfico y Orquestación Serverless 24/7:** Ingesta XML del Ayuntamiento de Madrid (`10_EDA_sensores_trafico.ipynb`), motor espacial *IDW* (`src/sensores_trafico.py`), despliegue continuo en **Cloudflare Workers + D1 + Browser Rendering** (`cloudflare_worker/`) y sincronizador seguro a Parquet (`scripts/sincronizar_desde_cloudflare.py`).
 * **Fase 3B — EDAs Dinámicos (`11` y `12`), Limpieza en Producción y Capa *Silver* Unificada:** Auditoría longitudinal de meteorología y llegadas EMT, contrato dual de cuarentena en `limpiar_llegadas_emt_realtime` (`src/limpieza.py`), acoplamientos espacio-temporales sin fuga (`src/utils.py`, `8` tests en verde) y ensamblaje de `data/processed/capa_silver.parquet` (`scripts/construir_capa_silver.py`, `docs/13_capa_silver_Dict.md`) con partición cronológica `train` / `val` / `test`.
 * **Fase 4 — Entrenamiento Progresivo y Serialización (`Modelos 1, 2 y 3`):** Implementación de `src/modelos.py` y `scripts/entrenar_modelos.py` evaluando *Ridge*, *Random Forest*, *LightGBM* y *XGBoost* sobre la partición cronológica `train` / `val` / `test` de `capa_silver.parquet` (`R² = 0,8880` y `MAE = 94,24 s` en exceso de espera) con artefactos persistidos en `models/`.
-* **Fase 5 — Cuadernos Narrativos (`13`–`15`), Despliegue Dual en Streamlit y Aprendizaje Continuo:** Documentación experimental completa (`13`–`15`), desacoplamiento de la capa de servicios (`src/servicios_live.py`) en dos aplicaciones independientes —la vista pública ciudadana con inferencia LightGBM en directo (`app/dashboard.py`) y el panel técnico privado de observabilidad y MLOps (`app/monitor_sistema.py`) protegido mediante autenticación *Fail-Closed* (`ADMIN_PASSWORD` + `hmac.compare_digest`)—, validación integral con `42` pruebas automatizadas (`pytest`) en verde y captura continua 24/7 preparada para ciclos periódicos de reentrenamiento.
+* **Fase 5 — Cuadernos Narrativos (`13`–`15`), Despliegue Dual en Streamlit y Aprendizaje Continuo:** Documentación experimental completa (`13`–`15`), desacoplamiento de la capa de servicios (`src/servicios_live.py`) en dos aplicaciones independientes —la vista pública ciudadana con inferencia LightGBM en directo (`app/dashboard.py`) y el panel técnico privado de observabilidad y MLOps (`app/monitor_sistema.py`) protegido mediante autenticación *Fail-Closed* (`ADMIN_PASSWORD` + `hmac.compare_digest`)—, validación integral con `43` pruebas automatizadas (`pytest`) en verde y captura continua 24/7 preparada para ciclos periódicos de reentrenamiento.
 
 ---
 
@@ -229,7 +231,7 @@ pytest
 
 * **Transporte Público y Tiempos de Llegada (GTFS y API Realtime):** *Powered by [EMT de Madrid](http://emtmadrid.es)* (Portal de Datos Abiertos MobilityLabs).
 * **Tráfico Urbano:** Datos Abiertos del [Ayuntamiento de Madrid](https://madrid.es) (`informo.madrid.es`).
-| **Meteorología** | AEMET OpenData (`3195` Madrid-Retiro) + Respaldo MET Norway (`api.met.no`) | Horaria (`*/15 * * * *`) | Nota Legal AEMET / CC BY 4.0 |
+* **Meteorología:** AEMET OpenData (`3195` Madrid-Retiro) + Respaldo MET Norway (`api.met.no`) — Horaria (`*/15 * * * *`) · Nota Legal AEMET / CC BY 4.0.
 
 ---
 
