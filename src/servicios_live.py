@@ -27,6 +27,7 @@ from src.config import (
 )
 from src.utils import HEADERS_HTTP_PROYECTO, parsear_xml_trafico_gzip
 
+# Endpoints públicos del Worker de Cloudflare (orquestador serverless y base D1)
 URL_API_BASE = os.getenv(
     "URL_API_BASE_EMT",
     "https://orquestador-emt-madrid.herasduarte.workers.dev",
@@ -39,13 +40,18 @@ URL_API_PARADA = os.getenv("URL_API_PARADA", f"{URL_API_BASE}/api/parada")
 URL_API_TENSION = os.getenv("URL_API_TENSION", f"{URL_API_BASE}/api/tension-hoy")
 
 DIR_CATALOGO_LOCAL = DIR_PROCESSED / "catalogo_dashboard"
+
+# Transformador geodésico reutilizable de UTM ETRS89 Huso 30N a coordenadas WGS84
 TRANSFORMADOR_UTM_A_WGS84 = Transformer.from_crs(
     "EPSG:25830", "EPSG:4326", always_xy=True
 )
 
 
 def obtener_config_hf(secrets_obj: Any = None) -> tuple[str, str | None]:
-    """Obtiene dataset ID y token de Hugging Face desde entorno o secrets."""
+    """
+    Resuelve el identificador del Dataset y el token de Hugging Face combinando
+    variables de entorno (CI/local) y st.secrets (despliegue en Streamlit Cloud).
+    """
     dataset_id = os.getenv("HF_DATASET_ID", "").strip()
     hf_token = os.getenv("HF_TOKEN", "").strip()
     if (not dataset_id or not hf_token) and secrets_obj is not None:
@@ -60,7 +66,7 @@ def obtener_config_hf(secrets_obj: Any = None) -> tuple[str, str | None]:
 
 
 def fetch_datos_en_vivo(url: str = URL_API_LIVE) -> dict[str, Any]:
-    """Consulta el endpoint /api/live de Cloudflare Workers."""
+    """Consulta el estado operativo global, cuota EMT y últimas lecturas en Cloudflare D1."""
     resp = requests.get(url, headers=HEADERS_HTTP_PROYECTO, timeout=15)
     resp.raise_for_status()
     return resp.json()
@@ -69,7 +75,7 @@ def fetch_datos_en_vivo(url: str = URL_API_LIVE) -> dict[str, Any]:
 def fetch_parada_en_vivo(
     stop_id: str, url_base: str = URL_API_PARADA
 ) -> dict[str, Any]:
-    """Consulta /api/parada?id=XXXX en tiempo real."""
+    """Solicita al Worker los tiempos de llegada en tiempo real para una parada concreta."""
     resp = requests.get(
         url_base, params={"id": stop_id}, headers=HEADERS_HTTP_PROYECTO, timeout=15
     )
@@ -78,7 +84,7 @@ def fetch_parada_en_vivo(
 
 
 def fetch_tension_hoy(url: str = URL_API_TENSION) -> dict[str, Any]:
-    """Consulta /api/tension-hoy con las mayores esperas reales del día."""
+    """Consulta las paradas y líneas con mayor tiempo de espera acumulado en el día actual."""
     resp = requests.get(url, headers=HEADERS_HTTP_PROYECTO, timeout=15)
     resp.raise_for_status()
     return resp.json()
@@ -87,7 +93,10 @@ def fetch_tension_hoy(url: str = URL_API_TENSION) -> dict[str, Any]:
 def fetch_trafico_en_vivo(
     url: str = URL_API_TRAFICO_LIVE,
 ) -> tuple[pd.DataFrame, str | None]:
-    """Descarga el último boletín XML GZIP de D1 y proyecta UTM a lat/lon."""
+    """
+    Descarga el último boletín de tráfico comprimido en GZIP+Base64 desde D1,
+    reproyecta UTM (EPSG:25830) a WGS84 y acota al bounding box de Madrid.
+    """
     resp = requests.get(url, headers=HEADERS_HTTP_PROYECTO, timeout=20)
     resp.raise_for_status()
     payload = resp.json().get("trafico") or {}
@@ -106,6 +115,9 @@ def fetch_trafico_en_vivo(
     )
     df["lon"] = lons
     df["lat"] = lats
+
+    # Filtro geográfico estricto sobre la Comunidad de Madrid para descartar
+    # sensores con coordenadas erróneas fuera de dominio
     filtro_madrid = df["lat"].between(40.25, 40.65) & df["lon"].between(
         -3.95, -3.45
     )
@@ -115,7 +127,10 @@ def fetch_trafico_en_vivo(
 def fetch_catalogo_gtfs(
     dataset_id: str, hf_token: str | None
 ) -> dict[str, pd.DataFrame]:
-    """Carga los 5 Parquet ligeros desde disco local o Hugging Face Hub."""
+    """
+    Carga las 5 tablas ligeras optimizadas del catálogo GTFS priorizando caché
+    local y descargando desde Hugging Face Hub si no existen en disco.
+    """
     nombres = (
         "paradas",
         "lineas",
@@ -143,7 +158,10 @@ def fetch_catalogo_gtfs(
 def fetch_historial_gtfs(
     dataset_id: str, hf_token: str | None
 ) -> tuple[list[dict[str, Any]], str]:
-    """Carga el historial GTFS desde Hugging Face o desde repositorio local."""
+    """
+    Descarga la bitácora de auditorías diarias del catálogo GTFS desde Hugging Face
+    (forzando lectura fresca con force_download=True) con respaldo local.
+    """
     try:
         ruta_remota = hf_hub_download(
             repo_id=dataset_id,
@@ -169,7 +187,7 @@ def fetch_historial_gtfs(
 def fetch_historico_tension(
     dataset_id: str, hf_token: str | None
 ) -> pd.DataFrame:
-    """Descarga el histórico acumulado de tensión diaria desde Hugging Face."""
+    """Descarga el agregado histórico de tensión diaria acumulado en Hugging Face."""
     ruta_hist_ten = hf_hub_download(
         repo_id=dataset_id,
         filename=RUTA_TENSION_DIARIA_HF,
@@ -178,14 +196,17 @@ def fetch_historico_tension(
     )
     return pd.read_parquet(ruta_hist_ten)
 
-
 def evaluar_salud_fuentes(
     datos_live: dict[str, Any],
     historial_gtfs: list[dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
     """
-    Evalúa de forma centralizada la disponibilidad de las 4 fuentes externas
-    a partir de los pulsos registrados en D1 y el historial GTFS.
+    Evalúa de forma centralizada la frescura y disponibilidad de las 4 fuentes
+    externas aplicando umbrales de tolerancia proporcionales a la cadencia de cada cron:
+      - EMT MobilityLabs (cadencia 3 min -> umbral alerta 25 min)
+      - Tráfico Informo (cadencia 5 min -> umbral alerta 35 min)
+      - Meteorología (cadencia 15 min -> umbral alerta 45 min)
+      - Catálogo CKAN GTFS (auditoría diaria -> estado del último intento)
     """
     ahora_utc = datetime.now(timezone.utc)
 
@@ -198,6 +219,7 @@ def evaluar_salud_fuentes(
         except Exception:
             return None
 
+    # 1. Salud de API MobilityLabs EMT
     cuota_cron = datos_live.get("estado_cuota_emt") or {}
     reqs_hoy = int(cuota_cron.get("peticiones_realizadas", 0))
     ult_llegadas = datos_live.get("ultimas_llegadas") or []
@@ -223,6 +245,7 @@ def evaluar_salud_fuentes(
         emt_ok = True
         msg_emt = "✅ API MobilityLabs EMT operativa."
 
+    # 2. Salud del portal estático CKAN GTFS
     vigente = historial_gtfs[-1] if historial_gtfs else {}
     estado_gtfs = vigente.get("estado_ultimo_intento", "ok")
     if estado_gtfs == "error":
@@ -236,6 +259,7 @@ def evaluar_salud_fuentes(
         gtfs_ok = True
         msg_gtfs = "✅ Portal CKAN GTFS operativo."
 
+    # 3. Salud del boletín XML de Tráfico Urbano
     trafico_s = datos_live.get("trafico_actual") or {}
     min_traf = _minutos_desde(trafico_s.get("timestamp_captura_utc"))
     if min_traf is None or min_traf > 35:
@@ -245,6 +269,7 @@ def evaluar_salud_fuentes(
         traf_ok = True
         msg_traf = f"✅ Tráfico Madrid operativo (última toma hace {int(min_traf)} min)."
 
+    # 4. Salud del servicio meteorológico
     meteo_s = datos_live.get("meteo_actual") or {}
     min_met = _minutos_desde(meteo_s.get("timestamp_captura_utc"))
     if min_met is None or min_met > 45:
@@ -274,8 +299,9 @@ def registrar_prediccion_online(
     origen: str = "HUMANO",
 ) -> bool:
     """
-    Envía de forma silenciosa y no bloqueante la predicción emitida en vivo
-    al Worker de Cloudflare D1 para cruzarla posteriormente con la llegada real.
+    Envía de forma silenciosa y no bloqueante (timeout estricto de 3 s) la predicción
+    emitida en vivo al Worker de Cloudflare D1 para que el Ground Truth Loop la
+    cruce automáticamente cuando el autobús alcance la parada real.
     """
     try:
         resp = requests.post(
@@ -299,7 +325,7 @@ def registrar_prediccion_online(
 
 
 def fetch_evaluacion_online() -> dict[str, Any]:
-    """Consulta en Cloudflare D1 la precisión real medida en vivo (EMT vs. IA)."""
+    """Recupera desde Cloudflare D1 las métricas acumuladas de precisión real en calle."""
     try:
         resp = requests.get(
             f"{URL_API_BASE}/api/evaluacion-online",

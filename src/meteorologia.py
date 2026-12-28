@@ -1,8 +1,10 @@
 """
 Módulo de Ingesta Meteorológica en Tiempo Real (Open-Meteo API - Madrid).
-Captura cada 15 minutos las condiciones meteorológicas de superficie en Madrid
+
+Captura condiciones meteorológicas de superficie en Madrid cada 15 minutos
 (temperatura, precipitación, lluvia, nieve, visibilidad, viento, rachas, humedad,
-código WMO e indicador día/noche) sin requerir clave API.
+código WMO e indicador día/noche) sin requerir clave API, actuando como fuente
+complementaria y de respaldo inmediato frente a AEMET OpenData.
 """
 
 import logging
@@ -15,7 +17,11 @@ from src.utils import HEADERS_HTTP_PROYECTO
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
+# Endpoint REST de Open-Meteo (modelo de alta resolución con refresco cada 15 min)
 URL_OPEN_METEO = "".join(["https://", "api.open-meteo.com", "/v1/forecast"])
+
+# Coordenadas geográficas de la Puerta del Sol (Km 0), empleadas como centroide
+# representativo del área metropolitana de Madrid para las variables atmosféricas.
 MADRID_LAT = 40.4168
 MADRID_LON = -3.7038
 
@@ -27,8 +33,10 @@ def obtener_meteorologia_actual(
 ) -> pd.DataFrame:
     """
     Descarga las condiciones meteorológicas actuales en Madrid desde Open-Meteo
-    (actualización cada 15 minutos) y retorna un DataFrame de 1 fila con sello temporal.
+    (actualización cada 15 minutos) y retorna un DataFrame de 1 fila con sello temporal UTC.
     """
+    # Selección de variables físicas con impacto demostrado en la velocidad comercial
+    # del transporte en superficie: lluvia activa, nieve, visibilidad y rachas de viento.
     params = {
         "latitude": lat,
         "longitude": lon,
@@ -57,9 +65,13 @@ def obtener_meteorologia_actual(
     resp.raise_for_status()
     datos = resp.json()
 
+    # Validación contractual del bloque 'current' antes de mapear el esquema
     actual = datos.get("current")
     if not isinstance(actual, dict) or not actual:
         raise ValueError("Respuesta de Open-Meteo sin bloque 'current' válido.")
+
+    # Se registra el sello UTC exacto de captura para realizar cruces temporales hacia
+    # atrás (join_asof backward) sin riesgo de fuga de datos futuros (data leakage).
     ahora_utc = datetime.now(timezone.utc)
 
     df_meteo = pd.DataFrame([{

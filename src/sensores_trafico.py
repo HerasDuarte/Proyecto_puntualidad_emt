@@ -1,5 +1,6 @@
 """
 Módulo de Ingesta, Saneamiento y Cruce Espacial de Tráfico Urbano (Ayuntamiento de Madrid).
+
 Descarga el boletín XML en tiempo real (informo.madrid.es), sanea incidencias técnicas
 y valores centinela, transforma coordenadas UTM ETRS89 (EPSG:25830) a WGS84 y vincula
 métricas ponderadas por inversa de la distancia (IDW) a cada parada de la red EMT.
@@ -26,6 +27,9 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
 )
 
+# Endpoints oficiales del Centro de Gestión de la Movilidad del Ayuntamiento de Madrid.
+# Se configura doble URL (tiempo real + espejo del portal de datos abiertos) para
+# garantizar alta disponibilidad ante cortes temporales de red.
 URL_TRAFICO_OFICIAL = "https://" + "informo." + "madrid.es/informo/tmadrid/pm.xml"
 URL_TRAFICO_RESPALDO = (
     "https://"
@@ -46,6 +50,7 @@ def obtener_trafico_saneado(
         "User-Agent": HEADERS_HTTP_PROYECTO["User-Agent"],
         "Accept": "application/xml, text/xml, */*;q=0.9",
     }
+    # 1. Descarga con conmutación automática a fuente de respaldo si falla la primaria
     try:
         resp = requests.get(url_xml, headers=headers, timeout=timeout)
         resp.raise_for_status()
@@ -60,6 +65,7 @@ def obtener_trafico_saneado(
         )
         resp.raise_for_status()
 
+    # 2. Limpieza preventiva de caracteres de control XML inválidos antes de parsear
     xml_limpio = sanear_xml_madrid(resp.content)
     try:
         raiz = ET.fromstring(xml_limpio)
@@ -71,14 +77,18 @@ def obtener_trafico_saneado(
         default=datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
     )
 
+    # El Ayuntamiento publica las coordenadas en proyección UTM ETRS89 Huso 30N (EPSG:25830).
+    # Se reproyectan a coordenadas geográficas WGS84 (EPSG:4326) para cruzar con paradas GTFS.
     transformador = Transformer.from_crs("EPSG:25830", "EPSG:4326", always_xy=True)
 
     registros = []
     for pm in raiz.findall("pm"):
+        # Descarte de puntos de medida marcados en mantenimiento o fallo electrónico
         error_sensor = pm.findtext("error", default="").strip()
         if error_sensor != "N":
             continue
 
+        # Normalización de separador decimal europeo (coma -> punto)
         st_x_raw = pm.findtext("st_x", default="").replace(",", ".")
         st_y_raw = pm.findtext("st_y", default="").replace(",", ".")
 
@@ -113,7 +123,8 @@ def obtener_trafico_saneado(
         logging.warning("No se obtuvieron sensores de tráfico operativos.")
         return df_sensores
 
-    # Saneamiento de valores centinela negativos (< 0) y porcentajes > 100 %
+    # 3. Saneamiento físico de dominio: los sensores reportan -1 cuando no hay lectura
+    # válida, y las variables porcentuales (ocupación/carga) no pueden superar el 100 %.
     cols_metricas = [
         "intensidad",
         "ocupacion",
@@ -131,11 +142,13 @@ def obtener_trafico_saneado(
     )
     return df_sensores
 
-
 def _media_ponderada_idw(
     valores_sensor: np.ndarray, matriz_pesos: np.ndarray
 ) -> np.ndarray:
-    """Calcula el promedio ponderado por inversa de la distancia ignorando valores NaN."""
+    """
+    Calcula el promedio ponderado por inversa de la distancia (IDW) de forma matricial,
+    excluyendo dinámicamente los sensores con lectura NaN en cada parada sin sesgar el denominador.
+    """
     valido = ~np.isnan(valores_sensor)[np.newaxis, :]
     w_validos = np.where(valido, matriz_pesos, 0.0)
     suma_pesos = w_validos.sum(axis=1)
@@ -158,7 +171,7 @@ def vincular_trafico_a_paradas(
     """
     Cruza geodésicamente (Haversine) cada parada EMT con los sensores operativos cercanos
     mediante ponderación IDW en radio principal (500 m) y respaldo (1.000 m), generando
-    las 7 variables espaciales de contexto vial para el Modelo 2.
+    las variables espaciales de contexto vial para el Modelo 2.
     """
     cols_salida = [
         "stop_id",
@@ -174,6 +187,7 @@ def vincular_trafico_a_paradas(
     if df_stops.empty or df_sensores_limpio.empty:
         return pd.DataFrame(columns=cols_salida)
 
+    # Cálculo matricial vectorizado (N_paradas x M_sensores) de distancias geodésicas
     lat_stops = df_stops["stop_lat"].to_numpy()[:, np.newaxis]
     lon_stops = df_stops["stop_lon"].to_numpy()[:, np.newaxis]
     lat_sens = df_sensores_limpio["lat"].to_numpy()[np.newaxis, :]
@@ -183,6 +197,9 @@ def vincular_trafico_a_paradas(
         lat_stops, lon_stops, lat_sens, lon_sens
     )
 
+    # Estrategia de radio adaptativo: se priorizan sensores dentro de 500 m (entorno
+    # inmediato de la marquesina) y, solo si la parada periférica carece de cobertura,
+    # se amplía el radio de búsqueda a 1.000 m para evitar nulos innecesarios.
     mascara_principal = matriz_dist_m <= radio_principal_m
     mascara_respaldo = matriz_dist_m <= radio_respaldo_m
     tiene_principal = mascara_principal.any(axis=1)
@@ -193,6 +210,9 @@ def vincular_trafico_a_paradas(
 
     dist_min_m = matriz_dist_m.min(axis=1)
     num_sensores_500m = mascara_principal.sum(axis=1)
+
+    # Ponderación inversa a la distancia (1/d) con suelo de seguridad de 10 metros
+    # para evitar singularidades numéricas cuando una espira está junto a la parada.
     pesos = np.where(mascara_efectiva, 1.0 / np.maximum(matriz_dist_m, 10.0), 0.0)
 
     carga_idw = _media_ponderada_idw(df_sensores_limpio["carga"].to_numpy(), pesos)
@@ -203,6 +223,7 @@ def vincular_trafico_a_paradas(
         df_sensores_limpio["intensidad"].to_numpy(), pesos
     )
 
+    # Peor nivel de servicio observado en el entorno (0=fluido .. 3=retención severa)
     ns_vals = df_sensores_limpio["nivel_servicio"].to_numpy()[np.newaxis, :]
     ns_en_radio = np.where(mascara_efectiva & ~np.isnan(ns_vals), ns_vals, -1.0)
     nivel_servicio_max = ns_en_radio.max(axis=1)
@@ -210,16 +231,19 @@ def vincular_trafico_a_paradas(
         nivel_servicio_max >= 0, nivel_servicio_max, np.nan
     )
 
-    # Ingeniería de Características Avanzada (Modelo 2 / Tráfico Urbano)
-    # 1. Índice de Fricción Vial reutilizando src.utils
+    # ==========================================================================
+    # INGENIERÍA DE CARACTERÍSTICAS VIALES (PREDICTORES DEL MODELO 2)
+    # ==========================================================================
+    # 1. Índice de Fricción Vial: combina carga, ocupación e intensidad normalizada
     indice_friccion = calcular_indice_friccion(ocupacion_idw, carga_idw, intensidad_idw)
 
-    # 2. Presión de Congestión Ponderada (Carga ponderada por cercanía directa)
+    # 2. Presión de Congestión Ponderada: amplifica un 50 % el peso de los sensores
+    # situados a menos de 250 m, que son los que bloquean directamente el acceso a parada.
     pesos_cercania = np.where(matriz_dist_m <= 250.0, 1.5, 1.0)
     pesos_presion = np.where(mascara_efectiva, pesos_cercania / np.maximum(matriz_dist_m, 10.0), 0.0)
     presion_idw = _media_ponderada_idw(df_sensores_limpio["carga"].to_numpy(), pesos_presion)
 
-    # 3. Régimen de Tráfico Categórico reutilizando src.utils
+    # 3. Clasificación discreta del estado de circulación (FLUIDO / DENSO / CONGESTIONADO)
     regimen = calcular_regimen_trafico(carga_idw, intensidad_idw)
 
     df_resultado = pd.DataFrame(
